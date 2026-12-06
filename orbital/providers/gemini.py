@@ -14,6 +14,7 @@ BASE = "https://generativelanguage.googleapis.com/v1beta"
 
 
 class Gemini:
+    remote = True   # corre en la nube: la carga local de la PC no lo afecta
     def __init__(self, model: str | list[str], api_key_env: str = "GEMINI_API_KEY", ipv4_only: bool = True,
                  read_timeout: float = 25.0, retries: int = 4, base: str = BASE):
         self.ipv4_only = ipv4_only

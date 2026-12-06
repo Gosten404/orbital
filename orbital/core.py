@@ -474,8 +474,8 @@ class Brain:
             if text.startswith(prefix + " "):
                 forced_route, text = route, text[len(prefix) + 1:]
         early = forced_route or ({"local": "simple", "gemini": "medium", "human": "heavy"}.get(mode) if mode != "auto" else None)
-        if early in ("medium", "heavy") and autonomous:
-            r = {"route": early, "herramientas": True, "motivo": "forzado"}   # ya decidido: sin router (16-22 s)
+        if early == "medium":   # /gemini ya es "con herramientas": sin router (cargaba el 2b local, 16-82 s)
+            r = {"route": early, "herramientas": True, "motivo": "forzado"}
         else:
             r = await self.ask_router(text, io)
         lvl, why = complexity_rules(text, r.get("complejidad"))
@@ -1095,7 +1095,7 @@ class Brain:
     async def guard(self, io: IO, mem: TaskMemory, provider, state: dict):
         """Mide la saturación antes de cada paso y aplica la escalera de mitigación."""
         mc = self.cfg["monitor"]
-        if not mc["enabled"]:
+        if not mc["enabled"] or getattr(provider, "remote", False):   # con un modelo remoto la carga local no importa
             return provider
         if state.get("ignore_load"):
             return provider

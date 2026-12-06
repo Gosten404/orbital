@@ -21,6 +21,9 @@ class IO:
     choices = []
     async def choose(self, q, opts, multi=True): self.out.append(("choose", q, opts)); return self.choices.pop(0) if self.choices else []
 
+config.DEFAULTS["monitor"]["enabled"] = False   # pruebas herméticas: no dependen de la carga real de la PC (p. ej. un render)
+
+
 async def main():
     tmp = Path(tempfile.mkdtemp())
     import copy
@@ -1880,7 +1883,7 @@ def v0227():
     class IO0:
         async def status(self, *a, **k): pass
     b.router = Boom()
-    r = asyncio.run(b.classify("/gemini resume el ensayo", IO0(), "auto", True))
+    r = asyncio.run(b.classify("/gemini resume el ensayo", IO0(), "auto", False))   # sesión asistida también
     assert r["route"] == "medium" and r["herramientas"] is True and r["texto"] == "resume el ensayo", r
     assert "X/10" in core.AGENT_PROMPT and "COMPLETO" in core.AGENT_PROMPT
 
@@ -1911,3 +1914,20 @@ def v0227_args():
 
 v0227_args()
 print("0.2.27 args OK")
+
+
+def v0229():
+    import asyncio
+    from orbital import core
+    b = core.Brain.__new__(core.Brain)
+    b.cfg = {"monitor": {"enabled": True}}
+    class G:   # proveedor remoto: la carga local no lo pausa
+        name, remote = "gemini:x", True
+    class IO0:
+        async def status(self, *a, **k): raise AssertionError("no debía medir la carga")
+    g = G()
+    assert asyncio.run(b.guard(IO0(), None, g, {})) is g
+
+
+v0229()
+print("0.2.29 OK")
