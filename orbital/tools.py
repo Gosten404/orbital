@@ -169,15 +169,17 @@ def _find_tokens(root: Path, name: str, depth: int = 6) -> list[str]:
 
 async def find(args: dict, max_out: int) -> str:
     name = args.get("name", "*")
-    if not any(c in name for c in "*?[") and name.strip():
+    if not any(c in name for c in "*?[|") and name.strip():
         lines = await asyncio.to_thread(_find_tokens, _p(args), name)
         if not lines:
             return f"[find {name!r}] (sin resultados con todas las palabras; probar menos palabras)"
         return (f"[find {name!r}] {len(lines)} resultados, más recientes primero\n" + "\n".join(lines[:30])
                 + (f"\n…y {len(lines) - 30} más" if len(lines) > 30 else ""))
+    names = [n for n in name.split("|") if n.strip()] or ["*"]   # "*ia*|*ensayo*" = alternativas
+    match = ["-iname", names[0]] if len(names) == 1 else ["(", *[x for n in names for x in ("-iname", n, "-o")][:-1], ")"]
     out = await _run(
         ["find", str(_p(args)), "-maxdepth", "6", *_prune_args(),
-         "-iname", args.get("name", "*"), "-print"],
+         *match, "-print"],
         cwd=None, timeout=20, max_out=max_out,
     )
     lines = out.splitlines()

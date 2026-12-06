@@ -490,7 +490,8 @@ class Brain:
         if not forced_route and mode != "auto":
             forced_route = {"local": "simple", "gemini": "medium", "human": "heavy"}[mode]
         if forced_route:
-            r["route"], r["motivo"] = forced_route, f"forzado · {r.get('motivo', '')}"
+            why_router = r.get("motivo", "")
+            r["route"], r["motivo"] = forced_route, f"forzado · {why_router}" if why_router not in ("", "forzado") else "forzado"
         r["texto"] = text
         return r
 
@@ -1487,9 +1488,9 @@ class Brain:
                     continue
                 mem.step(step, thought, "responder", str(act["respuesta"])[:300])
                 return str(act["respuesta"]) + self.unmet_note(ts.get("_title") or task, state)
-            name, args = act.get("tool", ""), act.get("args", {}) or {}
-            if not isinstance(args, dict):
-                args = {}
+            name, args = act.get("tool", ""), self.tool_args(act)
+            if not args and name in self.REQUIRED_ARG:
+                mem.note("Llamada sin argumentos; salida cruda del modelo: " + json.dumps(act, ensure_ascii=False, default=str)[:400])
             result = await self.use_tool(name, args, s, io, task, trail, ts)
             first = result.strip().splitlines()[:3]
             await io.status("   [<] " + " | ".join(first)[:200])
@@ -1678,6 +1679,29 @@ class Brain:
             await io.status("[+] Sandbox: acceso solo a " + ", ".join(str(p) for p in rw))
         return argv
 
+    REQUIRED_ARG = {"read_file": "path", "write_file": "path", "run": "command", "grep": "pattern"}
+    ARG_ALIASES = {"file_path": "path", "filepath": "path", "file": "path", "filename": "path", "ruta": "path",
+                   "directory": "path", "dir": "path", "folder": "path", "cmd": "command", "script": "command",
+                   "text": "content", "contents": "content", "regex": "pattern", "glob": "name", "filter": "name"}
+
+    @classmethod
+    def tool_args(cls, act: dict) -> dict:
+        """Argumentos de la llamada, tolerando lo que mandan los modelos chicos: JSON como texto, claves sueltas
+        al lado de "tool" en vez de dentro de "args", y sinónimos de nombre (file_path, cmd...)."""
+        raw = act.get("args")
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except ValueError:
+                raw = {}
+        args = dict(raw) if isinstance(raw, dict) else {}
+        if not args:
+            args = {k: v for k, v in act.items() if k not in ("pensamiento", "thought", "tool", "args", "respuesta")}
+        for alias, real in cls.ARG_ALIASES.items():
+            if alias in args and real not in args:
+                args[real] = args.pop(alias)
+        return args
+
     READ_ONLY = {"find", "grep", "recent", "list", "tree", "map", "inspect", "read_file"}
     RECURSIVE = {"grep", "find", "recent"}
     ORGANIZE = {"move", "classify", "undo", "group", "empties", "rename"}
@@ -1834,6 +1858,10 @@ class Brain:
         ts = ts if ts is not None else {}
         if name == "batch":
             return await self.batch_tool(args, s, io, task, trail, ts)
+        need = self.REQUIRED_ARG.get(name)
+        if need and not args.get(need):
+            return (f"ERROR: {name} sin el argumento '{need}'. Formato exacto: "
+                    f'{{"tool": "{name}", "args": {{"{need}": "..."}}}}')
         r = args.get("paths")
         if isinstance(r, str):
             r = [r]

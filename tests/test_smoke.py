@@ -1887,3 +1887,27 @@ def v0227():
 
 v0227()
 print("0.2.27 OK")
+
+
+def v0227_args():
+    import asyncio, tempfile
+    from pathlib import Path
+    from orbital import core, tools
+    ta = core.Brain.tool_args
+    assert ta({"tool": "read_file", "args": {"path": "/a"}}) == {"path": "/a"}
+    assert ta({"tool": "read_file", "args": '{"file_path": "/a"}'}) == {"path": "/a"}      # JSON como texto + sinónimo
+    assert ta({"tool": "read_file", "path": "/a", "pensamiento": "x"}) == {"path": "/a"}   # claves al lado de "tool"
+    assert ta({"tool": "run", "args": {"cmd": "ls"}}) == {"command": "ls"}
+    assert ta({"tool": "list", "args": None}) == {} and ta({"tool": "list", "args": []}) == {}
+    d = Path(tempfile.mkdtemp())
+    for n in ("ensayo ia.pdf", "carta.txt", "otro.md"):
+        (d / n).write_text("x")
+    out = asyncio.run(tools.find({"name": "*ensayo*|*carta*", "path": str(d)}, 4000))   # alternativas con |
+    assert "ensayo ia.pdf" in out and "carta.txt" in out and "otro.md" not in out, out
+    b = core.Brain.__new__(core.Brain)
+    r = asyncio.run(core.Brain.use_tool(b, "read_file", {}, None, None, "t", [], {}))
+    assert r.startswith("ERROR: read_file sin el argumento 'path'"), r
+
+
+v0227_args()
+print("0.2.27 args OK")
