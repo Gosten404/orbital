@@ -26,7 +26,7 @@ gemini_only_for_code = true   # si no hay código de por medio, no se usa Gemini
 [agent]
 max_steps = 15
 command_timeout = 60
-max_tool_output = 6000
+max_tool_output = 40000
 sandbox = "auto"                # auto: usa bubblewrap si está | required: sin bwrap no ejecuta | off
 sandbox_network = true          # los comandos del agente tienen internet; false para cortarla
 plan_mode = "auto"              # auto: plan solo al reorganizar | always: en toda tarea con herramientas | off
