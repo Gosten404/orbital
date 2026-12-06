@@ -11,6 +11,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import convert
+
 LEVELS = {
     0: "solo lectura",
     1: "lectura + escritura en carpetas permitidas",
@@ -57,8 +59,9 @@ def tool_paths(args: dict) -> list[Path]:
     """Todas las rutas de origen que nombra una llamada: ruta, origen y la lista 'paths'."""
     out = []
     for key in ("path", "source"):
-        if args.get(key):
-            out.append(Path(str(args[key])))
+        v = args.get(key)
+        for x in (v if isinstance(v, list) else [v] if v else []):
+            out.append(Path(str(x)))
     r = args.get("paths")
     for x in ([r] if isinstance(r, str) else (r or [])):
         out.append(Path(str(x)))
@@ -183,6 +186,21 @@ class Policy:
         if hit is not None:
             return f"deny:veto activo sobre {hit.name}: excluida por completo"
         path = Path(args.get("path") or args.get("cwd") or ".")
+        if tool in convert.TOOL_NAMES:
+            if any(self.is_secret(x) for x in tool_paths(args)):
+                return "deny:ruta marcada como secreta"
+            if not convert.writes(tool, args):
+                return "allow"
+            targets = tool_paths(args) if tool == "replace" else [convert.write_target(tool, args)]
+            if any(self.is_protected(x) for x in targets):
+                return "deny:código propio protegido; nombre y ajustes se cambian en config.toml"
+            if any(self.is_secret(x) for x in targets):
+                return "deny:ruta marcada como secreta"
+            if not self.autonomous:
+                return "ask"
+            if self.level >= 1 and all(self.in_folders(x) for x in targets):
+                return "allow"
+            return "deny:fuera del nivel o de las carpetas permitidas"
         if tool in READ_TOOLS:
             if any(self.is_secret(x) for x in (tool_paths(args) or [path])):
                 return "deny:ruta marcada como secreta"

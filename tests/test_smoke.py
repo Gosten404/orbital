@@ -1931,3 +1931,148 @@ def v0229():
 
 v0229()
 print("0.2.29 OK")
+
+
+def v0230():
+    import asyncio, shutil, subprocess, tempfile, time, os
+    from pathlib import Path
+    from orbital import config, convert, core, tools
+    from orbital.permissions import Policy
+
+    def make_pdf(path, texts):
+        objs, kids = [], []
+        n_pages = len(texts)
+        objs.append(b"<</Type/Catalog/Pages 2 0 R>>")
+        objs.append(b"<</Type/Pages/Kids[" + b" ".join(b"%d 0 R" % (3 + 2 * i) for i in range(n_pages)) + b"]/Count %d>>" % n_pages)
+        font_id = 3 + 2 * n_pages
+        for i, t in enumerate(texts):
+            body = b"BT /F1 24 Tf 72 700 Td (" + t.encode() + b") Tj ET"
+            objs.append(b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents %d 0 R/Resources<</Font<</F1 %d 0 R>>>>>>" % (4 + 2 * i, font_id))
+            objs.append(b"<</Length %d>>\nstream\n" % len(body) + body + b"\nendstream")
+        objs.append(b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>")
+        out, offs = b"%PDF-1.4\n", []
+        for i, o in enumerate(objs, 1):
+            offs.append(len(out)); out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+        x = len(out)
+        out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offs)
+        out += b"trailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % (len(objs) + 1, x)
+        Path(path).write_bytes(out)
+
+    class IO0:
+        def __init__(s, ok=True): s.out, s.ok = [], ok
+        async def status(s, t): s.out.append(t)
+        async def confirm(s, d): s.out.append(("confirm", d)); return s.ok
+        async def say(s, *a, **k): pass
+
+    class Fake:
+        remote, name = True, "fake"
+        def __init__(s): s.calls = []
+        async def chat(s, messages, **k):
+            s.calls.append(messages[-1]["content"])
+            txt = messages[-1]["content"]
+            if "TEXTO:" in messages[-1]["content"]:
+                return "[EN] " + txt.split("TEXTO:\n", 1)[1][:40]
+            return "- dato relevante" if "Objetivo" in messages[0]["content"] and "Fusiona" not in messages[0]["content"] and "notas siguientes" not in messages[0]["content"] else "resultado final"
+
+    d = Path(tempfile.mkdtemp())
+    data = Path(tempfile.mkdtemp())
+    cfg = __import__("copy").deepcopy(config.DEFAULTS)
+    b = core.Brain(cfg, lambda e: None, data)
+    s = core.Session(cwd=d)
+    s.policy = Policy(autonomous=True, level=1, folders=[d])
+    run = lambda name, args, io=None, ts=None: asyncio.run(b.use_tool(name, args, s, io or IO0(), "t", [], ts if ts is not None else {}))
+
+    pdf = d / "informe.pdf"
+    make_pdf(pdf, ["Pagina uno inicio", "Pagina dos rifa Jamboree 2027", "Pagina tres final"])
+    have = shutil.which
+    if have("pdfinfo"):
+        info = run("pdf", {"op": "info", "source": str(pdf)}); assert "Pages:" in info and "3" in info, info
+        r = run("pdf", {"op": "images", "source": str(pdf), "pages": "2", "dpi": 60})
+        assert r.startswith("IMÁGENES 1") and (d / "informe_p2.png").exists(), r
+        r = run("pdf", {"op": "images", "source": str(pdf), "pages": "2"})   # no sobrescribe
+        assert (d / "informe_p2_2.png").exists(), r
+        assert "fuera de rango" in run("pdf", {"op": "images", "source": str(pdf), "pages": "9"})
+        if have("pdfseparate") and have("pdfunite"):
+            r = run("pdf", {"op": "extract", "source": str(pdf), "pages": "1,3"})
+            assert "EXTRAÍDAS 2" in r and (d / "informe_p1_3.pdf").exists(), r
+            r = run("pdf", {"op": "merge", "source": [str(pdf), str(d / "informe_p1_3.pdf")]})
+            assert "UNIDO 2" in r, r
+            r = run("pdf", {"op": "split", "source": str(pdf), "pages": "all"})
+            assert (d / "informe_paginas" / "informe_p3.pdf").exists(), r
+        if have("qpdf"):
+            r = run("pdf", {"op": "rotate", "source": str(pdf), "pages": "2"}); assert "GIRADO 90" in r, r
+        r = run("pdf", {"op": "text", "source": str(pdf), "pages": "2", "dest": str(d)})
+        assert (d / "informe.txt").exists() and "Jamboree" in (d / "informe.txt").read_text(), r
+    # find: más reciente primero; grep dentro de PDF sin acentos
+    old = d / "WORLD (2).pdf"; new = d / "WORLD (3).pdf"
+    make_pdf(old, ["viejo"]); make_pdf(new, ["nuevo"])
+    os.utime(old, (time.time() - 86400 * 90,) * 2)
+    r = asyncio.run(tools.find({"name": "world", "path": str(d)}, 4000))
+    assert r.index("(3).pdf") < r.index("(2).pdf"), r
+    if have("pdftotext"):
+        r = asyncio.run(tools.grep_text({"pattern": "jamboree", "path": str(d), "include": ["pdf"]}, 4000))
+        assert "informe.pdf:1" in r.replace("\\", "/") or "informe.pdf:" in r, r
+    # image
+    from PIL import Image
+    Image.new("RGB", (200, 100), "red").save(d / "a.png")
+    r = run("image", {"source": str(d / "a.png"), "to": "jpg", "resize": "w100", "quality": 80})
+    assert r.startswith("IMÁGENES 1"), r
+    assert Image.open(d / "a.jpg").size == (100, 50)
+    r = run("image", {"source": str(d / "*.png"), "rotate": 90})
+    assert Image.open(d / "a_mod.png").size[0] <= 100 + 100, r
+    assert run("image", {"source": str(d / "a.png"), "crop": "no"}).startswith("ERROR: crop")
+    # replace con copia y simulación
+    t = d / "nota.txt"; t.write_text("hola mundo\nHOLA otra vez")
+    assert "SIMULACIÓN 2" in run("replace", {"source": str(t), "find": "hola", "replace": "adiós", "ignore_case": True, "dry_run": True})
+    assert t.read_text().startswith("hola")
+    r = run("replace", {"source": str(t), "find": "hola", "replace": "adiós", "ignore_case": True})
+    assert "REEMPLAZADO 2" in r and t.read_text() == "adiós mundo\nadiós otra vez" and "copias en" in r, r
+    assert list((data / "scratch" / "backups").rglob("nota.txt")), r
+    # doc
+    if have("pandoc"):
+        (d / "n.md").write_text("# Título\n\ntexto")
+        r = run("doc", {"source": str(d / "n.md"), "to": "docx"})
+        assert (d / "n.docx").exists(), r
+    # translate y digest con modelo simulado, por trozos, con reanudación
+    book = d / "libro.txt"
+    book.write_text("\n\n".join(f"Párrafo {i}. " + "palabra " * 200 for i in range(12)))
+    f = Fake()
+    r = run("translate", {"source": str(book), "to": "inglés"}, ts={"_provider": f})
+    assert r.startswith("TRADUCIDO") and (d / "libro.ingles.txt").exists(), r
+    n_calls = len(f.calls)
+    assert n_calls >= 2 and "[EN]" in (d / "libro.ingles.txt").read_text()
+    r = run("translate", {"source": str(book), "to": "inglés"}, ts={"_provider": f})   # caché: no vuelve a llamar al modelo
+    assert len(f.calls) == n_calls and (d / "libro.ingles_2.txt").exists(), r
+    r = run("digest", {"source": str(book), "goal": "cuántos párrafos hay"}, ts={"_provider": f})
+    assert r.startswith("DIGEST") and "resultado final" in r, r
+    assert "necesita un modelo" in run("translate", {"source": str(book), "to": "en"}, ts={})
+    # permisos
+    s.policy = Policy(autonomous=True, level=0, folders=[d])
+    assert run("pdf", {"op": "info", "source": str(pdf)}).startswith(("informe", "ERROR"))   # leer: libre
+    assert run("image", {"source": str(d / "a.png"), "to": "jpg"}).startswith("RECHAZADO")    # escribir: nivel 1
+    s.policy = Policy(autonomous=False)
+    io = IO0(ok=False)
+    assert run("doc", {"source": str(book), "to": "docx"}, io=io).startswith("RECHAZADO") and any(e[0] == "confirm" for e in io.out if isinstance(e, tuple))
+    assert run("pdf", {"op": "info", "source": str(Path.home() / ".ssh" / "id_rsa")}).startswith("RECHAZADO")   # secretos: nunca
+    # OCR y medios (solo si están instalados en la PC que corre las pruebas)
+    s.policy = Policy(autonomous=True, level=1, folders=[d])
+    if have("tesseract"):
+        from PIL import ImageDraw, ImageFont
+        im = Image.new("RGB", (600, 120), "white")
+        ImageDraw.Draw(im).text((20, 30), "HELLO WORLD", fill="black", font=ImageFont.load_default(size=48))
+        im.save(d / "scan.png")
+        r = run("ocr", {"source": str(d / "scan.png"), "lang": "eng"})
+        assert "HELLO" in r.upper(), r
+    if have("ffmpeg"):
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=1", str(d / "t.wav")], check=True)
+        r = run("media", {"source": str(d / "t.wav"), "to": "mp3"})
+        assert r.startswith("MEDIA") and (d / "t.mp3").exists(), r
+    # troceado: nunca a media palabra, sin perder texto
+    txt = "uno dos tres. " * 500
+    ch = convert.chunks(txt, 1000)
+    assert all(len(c) <= 1000 for c in ch) and "".join(c.replace(" ", "") for c in ch) == txt.replace(" ", "")
+    assert convert.parse_pages("1-3,5") == [1, 2, 3, 5] and convert.parse_pages("2", 5) == [2]
+
+
+v0230()
+print("0.2.30 OK")

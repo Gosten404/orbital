@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable, Protocol
 
-from . import monitor, tools
+from . import convert, monitor, tools
 from .memory import TaskMemory
 from .permissions import Policy
 from .redact import redact, clean
@@ -154,6 +154,14 @@ Scripts y archivos temporales:
   carpeta padre. Si por algo lo escribes dentro de la carpeta de trabajo, no te preocupes por borrarlo: al
   terminar yo muevo solo los scripts que escribí y ejecuté a la temporal. Solo deja un script en una carpeta
   del usuario si él te pidió EL SCRIPT como entregable.
+Convertir, traducir y editar archivos:
+- Traducir o resumir documentos LARGOS: translate y digest. Trabajan por trozos y guardan el resultado en un archivo:
+  no leer el texto entero con read_file para traducirlo a mano.
+- "La página N de un PDF como imagen" = pdf con op images y pages N. Imágenes en lote: image con source glob.
+  Cambiar formato, tamaño, giro o recorte: image. Documentos: doc. Audio y vídeo: media. Escaneos: ocr.
+- Todo resultado es un archivo NUEVO junto al original (sin sobrescribir). Un PDF no se edita en su sitio:
+  extract/merge/split/rotate para páginas; para cambiar texto, doc a docx, editar y volver a pdf.
+- "El más reciente": find y recent ya ordenan por fecha (el primero es el más nuevo); no deducirlo del contenido.
 Leer, resumir y evaluar documentos:
 - Para resumir, evaluar o calificar un PDF o texto, leerlo COMPLETO con read_file. inspect solo muestra el inicio:
   nunca resumir ni calificar a partir de inspect. Notas y citas se basan en lo leído; sin lectura completa, decirlo.
@@ -194,6 +202,19 @@ PLAN_DELETES_RX = re.compile(r"(?<!no )(?<!sin )(?<!nunca )(?<!ni )(?:\bborrar[�
 # "NO toques la carpeta X": X queda vetada toda la sesión (igual que la guardia no-borrar).
 NO_TOUCH_RX = re.compile(r"\bno\s+(?:toques|muevas|modifiques|uses|abras|te metas (?:con|en))\s+(?:nada (?:de|en)\s+)?"
                          r"(?:la|el|los|las|mi|mis)?\s*(?:carpeta|archivo|directorio)?\s*([^\s,.;:]+)", re.IGNORECASE)
+
+TRANSLATE_PROMPT = """Traduce al {lang} el texto que sigue. Conserva el formato (títulos, listas, saltos de línea, marcadores), \
+los números, las URL, los nombres propios y el código. No resumas, no expliques, no añadas nada. Mantén los \
+términos igual que en el contexto previo. Devuelve SOLO la traducción."""
+DIGEST_MAP = """Objetivo: {goal}
+Del fragmento siguiente extrae SOLO lo relevante para el objetivo: datos, cifras, nombres, fechas, decisiones, en viñetas \
+cortas (máximo 80 palabras). Si no hay nada relevante, responde solo "-". No inventes."""
+DIGEST_REDUCE = """Objetivo: {goal}
+Fusiona estas notas en una sola lista sin repeticiones, conservando datos, cifras, nombres y fechas \
+(máximo {words} palabras). Mantén las referencias [archivo n] de donde viene cada dato."""
+DIGEST_FINAL = """Objetivo: {goal}
+Con las notas siguientes, entrega el resultado que pide el objetivo (resumen, respuesta o lista) en español claro, \
+sin inventar nada que no esté en las notas. Si las notas no bastan, dilo."""
 
 QUICK_PROMPT = """Conviertes la petición del usuario en llamadas a herramientas. Devuelve SOLO JSON:
 {{"calls": [{{"tool": "classify" | "move" | "rename" | "group" | "empties", "args": {{...}}}}, ...]}}   o   {{"calls": [{{"tool": "none"}}]}} si no es ordenar archivos.
@@ -1491,6 +1512,7 @@ class Brain:
             name, args = act.get("tool", ""), self.tool_args(act)
             if not args and name in self.REQUIRED_ARG:
                 mem.note("Llamada sin argumentos; salida cruda del modelo: " + json.dumps(act, ensure_ascii=False, default=str)[:400])
+            ts["_provider"] = provider   # translate y digest llaman al mismo modelo de la tarea
             result = await self.use_tool(name, args, s, io, task, trail, ts)
             first = result.strip().splitlines()[:3]
             await io.status("   [<] " + " | ".join(first)[:200])
@@ -1679,7 +1701,8 @@ class Brain:
             await io.status("[+] Sandbox: acceso solo a " + ", ".join(str(p) for p in rw))
         return argv
 
-    REQUIRED_ARG = {"read_file": "path", "write_file": "path", "run": "command", "grep": "pattern"}
+    REQUIRED_ARG = {"read_file": "path", "write_file": "path", "run": "command", "grep": "pattern",
+                    **{t: "source" for t in convert.TOOL_NAMES}}
     ARG_ALIASES = {"file_path": "path", "filepath": "path", "file": "path", "filename": "path", "ruta": "path",
                    "directory": "path", "dir": "path", "folder": "path", "cmd": "command", "script": "command",
                    "text": "content", "contents": "content", "regex": "pattern", "glob": "name", "filter": "name"}
@@ -1853,13 +1876,163 @@ class Brain:
         home = Path.home().resolve()
         return p == home or p in home.parents
 
+    # ---------- convertir, editar, traducir ----------
+    async def convert_tool(self, name: str, args: dict, s: Session, io: IO, ts: dict) -> str:
+        def absolute(x) -> str:
+            p = Path(str(x)).expanduser()
+            return str(p if p.is_absolute() else s.cwd / p)
+        for key in ("source", "path"):
+            v = args.get(key)
+            if isinstance(v, list):
+                args[key] = [absolute(x) for x in v]
+            elif isinstance(v, str) and v:
+                args[key] = absolute(v)
+        if args.get("dest"):
+            args["dest"] = absolute(args["dest"])
+        if name == "replace" and not args.get("dry_run"):
+            args["_backup"] = str(self.data_dir / "scratch" / "backups" / time.strftime("%Y%m%d_%H%M%S"))
+        decision = s.policy.check(name, args)
+        if decision == "ask":
+            src = args.get("source") or args.get("path")
+            src = src[0] if isinstance(src, list) and src else src
+            desc = f"{name}: {Path(str(src)).name} -> {convert.write_target(name, args)}"
+            if not await io.confirm(desc):
+                decision = "deny:el usuario lo rechazó"
+        if decision.startswith("deny"):
+            self.log({"ev": "tool_denied", "tool": name, "args": args, "why": decision})
+            await io.status(f"[x] {name} rechazado: {decision[5:]}")
+            return f"RECHAZADO: {decision[5:]}"
+        shown = args.get("op") or Path(str(args.get("source") or args.get("path") or "")).name
+        await io.status(f"   [>] {name} {shown}")
+        t0 = time.monotonic()
+        try:
+            if name == "translate":
+                out = await self.translate_tool(args, io, ts)
+            elif name == "digest":
+                out = await self.digest_tool(args, io, ts)
+            else:
+                out = await convert.run_tool(name, args)
+        except convert.ToolError as e:
+            out = f"ERROR: {e}"
+        except Exception as e:  # noqa: BLE001 - el error se le devuelve al modelo
+            out = f"ERROR: {type(e).__name__}: {e}"
+        out, hidden = redact(out)
+        if hidden:
+            await io.status(f"[!] {hidden} secreto(s) ocultados en el resultado de {name}")
+        self.log({"ev": "tool", "tool": name, "args": {k: v for k, v in args.items() if not k.startswith("_")},
+                  "secs": round(time.monotonic() - t0, 2), "out": out[:500]})
+        return out
+
+    @staticmethod
+    def clean_reply(text: str) -> str:
+        text = text.strip()
+        m = re.fullmatch(r"```[a-zA-Z]*\n(.*?)\n```", text, re.S)
+        return (m.group(1) if m else text).strip()
+
+    async def long_text_model(self, ts: dict):
+        provider = ts.get("_provider")
+        if provider is None or not hasattr(provider, "chat"):
+            raise convert.ToolError("esta herramienta necesita un modelo (no disponible con el relevo humano)")
+        return provider, (6000 if getattr(provider, "remote", False) else 1800), bool(getattr(provider, "remote", False))
+
+    async def ask_chunk(self, provider, system: str, user: str) -> str:
+        kw = {"options": {"num_predict": 2048}} if isinstance(provider, Ollama) else {}
+        return self.clean_reply(await provider.chat(
+            [{"role": "system", "content": system}, {"role": "user", "content": user}], **kw))
+
+    async def translate_tool(self, args: dict, io: IO, ts: dict) -> str:
+        import hashlib
+        provider, size, remote = await self.long_text_model(ts)
+        src = convert.sources(args)[0]
+        lang = str(args.get("to") or "").strip()
+        if not lang:
+            raise convert.ToolError("translate necesita 'to' (idioma de destino)")
+        text = await convert.read_any(src, args.get("pages"))
+        parts = convert.chunks(text, size)
+        cap = 120 if remote else 60
+        if not parts:
+            raise convert.ToolError(f"{src.name} no tiene texto")
+        if len(parts) > cap:
+            raise convert.ToolError(f"{len(parts)} trozos (máximo {cap}): traducir por partes con 'pages'")
+        key = hashlib.sha1(f"{src}|{src.stat().st_mtime}|{lang}|{size}|{args.get('pages')}".encode()).hexdigest()[:12]
+        cache = self.data_dir / "scratch" / "translate" / key
+        cache.mkdir(parents=True, exist_ok=True)
+        system = TRANSLATE_PROMPT.format(lang=lang)
+        done, tail = [], ""
+        for i, part in enumerate(parts, 1):
+            f = cache / f"{i:04d}.txt"
+            if f.exists():   # reintento tras un corte: continúa donde quedó
+                out = f.read_text(encoding="utf-8")
+            else:
+                await io.status(f"   [~] translate {i}/{len(parts)}")
+                user = (f"CONTEXTO PREVIO (ya traducido, no repetir):\n{tail}\n\n" if tail else "") + "TEXTO:\n" + part
+                try:
+                    out = await self.ask_chunk(provider, system, user)
+                except ProviderError as e:
+                    return f"ERROR: traducidos {i - 1}/{len(parts)} trozos; {e}. Repetir la misma llamada continúa desde el trozo {i}."
+                if not out:
+                    return f"ERROR: el modelo devolvió vacío en el trozo {i}; repetir la llamada continúa desde ahí."
+                f.write_text(out, encoding="utf-8")
+            done.append(out)
+            tail = out[-300:]
+        slug = re.sub(r"\W+", "", tools._norm(lang))[:12] or "trad"
+        ext = ".md" if src.suffix.lower() in (".md", ".markdown") else ".txt"
+        dest = convert.unique(convert.outdir(args, src) / f"{src.stem}.{slug}{ext}")
+        final = "\n\n".join(done)
+        dest.write_text(final, encoding="utf-8")
+        return f"TRADUCIDO {len(text)} caracteres en {len(parts)} trozos ({lang}) -> {dest}\nInicio: {final[:300]}"
+
+    async def digest_tool(self, args: dict, io: IO, ts: dict) -> str:
+        provider, size, remote = await self.long_text_model(ts)
+        goal = str(args.get("goal") or "").strip()
+        if not goal:
+            raise convert.ToolError("digest necesita 'goal' (qué buscar o para qué resumir)")
+        srcs = convert.sources(args)[:40]
+        pieces: list[tuple[str, int, str]] = []
+        for src in srcs:
+            for i, part in enumerate(convert.chunks(await convert.read_any(src, args.get("pages")), size), 1):
+                pieces.append((src.name, i, part))
+        cap = 150 if remote else 50
+        if not pieces:
+            raise convert.ToolError("sin texto que leer")
+        if len(pieces) > cap:
+            raise convert.ToolError(f"{len(pieces)} trozos (máximo {cap}): acotar con 'pages' o menos archivos")
+        notes: list[str] = []
+        for k, (name, i, part) in enumerate(pieces, 1):
+            if len(pieces) > 1:
+                await io.status(f"   [~] digest {k}/{len(pieces)}")
+            note = await self.ask_chunk(provider, DIGEST_MAP.format(goal=goal), part)
+            if note.strip(" -\n") and note.strip() != "-":
+                notes.append(f"[{name} {i}] {note}")
+        if not notes:
+            return "DIGEST sin datos relevantes para el objetivo en lo leído."
+        while len("\n".join(notes)) > size and len(notes) > 1:   # reducción en árbol: nunca todo junto
+            groups, cur = [], ""
+            for n in notes:
+                if cur and len(cur) + len(n) > size:
+                    groups.append(cur)
+                    cur = ""
+                cur += n + "\n"
+            groups.append(cur)
+            if len(groups) >= len(notes):
+                break
+            await io.status(f"   [~] digest: fusionando {len(groups)} grupos")
+            notes = [await self.ask_chunk(provider, DIGEST_REDUCE.format(goal=goal, words=200), g) for g in groups]
+        final = await self.ask_chunk(provider, DIGEST_FINAL.format(goal=goal), "\n".join(notes))
+        extra = ""
+        if args.get("dest"):
+            dest = convert.unique(convert.outdir(args, srcs[0]) / f"{srcs[0].stem}_digest.md")
+            dest.write_text(final, encoding="utf-8")
+            extra = f"\n(guardado en {dest})"
+        return f"DIGEST de {len(pieces)} trozo(s) en {len(srcs)} archivo(s):\n{final}{extra}"
+
     async def use_tool(self, name: str, args: dict, s: Session, io: IO, task: str, trail: list[str],
                        ts: dict | None = None) -> str:
         ts = ts if ts is not None else {}
         if name == "batch":
             return await self.batch_tool(args, s, io, task, trail, ts)
         need = self.REQUIRED_ARG.get(name)
-        if need and not args.get(need):
+        if need and not args.get(need) and not (need == "source" and args.get("path")):
             return (f"ERROR: {name} sin el argumento '{need}'. Formato exacto: "
                     f'{{"tool": "{name}", "args": {{"{need}": "..."}}}}')
         r = args.get("paths")
@@ -1877,7 +2050,8 @@ class Brain:
             args["paths"] = [str(s.cwd)]
         # los modelos chicos a veces mandan listas o números donde va texto: se normaliza en vez de crashear
         for key in ("path", "cwd", "command", "content", "question", "source", "dest", "id"):
-            if key in args and not isinstance(args[key], str):
+            if key in args and not isinstance(args[key], str) and not (
+                    key == "source" and name in convert.TOOL_NAMES and isinstance(args[key], list)):
                 v = args[key]
                 args[key] = v[0] if isinstance(v, list) and len(v) == 1 and isinstance(v[0], str) else str(v)
         scratch = self.data_dir / "scratch"
@@ -1894,7 +2068,7 @@ class Brain:
         if "pattern" in args and not isinstance(args["pattern"], (str, list)):
             args["pattern"] = str(args["pattern"])
         for key in ("path", "cwd", "source", "dest"):  # rutas relativas -> relativas al cwd de la sesión
-            if key in args and not Path(args[key]).expanduser().is_absolute():
+            if isinstance(args.get(key), str) and not Path(args[key]).expanduser().is_absolute():
                 args[key] = str(s.cwd / args[key])
         # Red de seguridad: 'run' con el cwd fuera del área permitida se rechazaría aunque el
         # comando opere dentro de ella. Si la sesión está acotada a carpetas, corre desde la primera.
@@ -1933,10 +2107,12 @@ class Brain:
             return await self.organize_tool(name, args, s, io, task)
         if name in self.SURVEY_TOOLS:
             return await self.survey_tool(name, args, s, io, task)
+        if name in convert.TOOL_NAMES:
+            return await self.convert_tool(name, args, s, io, ts)
 
         if name not in tools.REGISTRY:
             return (f"ERROR: herramienta '{name}' inexistente. Disponibles: "
-                    + ", ".join(sorted(set(tools.REGISTRY) | self.ORGANIZE | self.SURVEY_TOOLS | {"batch", "ask_human"}))
+                    + ", ".join(sorted(set(tools.REGISTRY) | self.ORGANIZE | self.SURVEY_TOOLS | convert.TOOL_NAMES | {"batch", "ask_human"}))
                     + ". Para terminar: {\"respuesta\": \"...\"} sin 'tool'.")
         decision = s.policy.check(name, args)
         if name == "write_file" and decision.startswith("deny:fuera") and s.policy.autonomous and s.policy.level >= 1:
