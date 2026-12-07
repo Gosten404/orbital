@@ -54,7 +54,18 @@ DEFAULTS: dict = {
         "simple": "local",
         "medium": "gemini",
         "heavy": "human",
+        "router_timeout": 25,         # s; el 2b local bajo carga tardó 82-600 s: pasado esto, ruta medium por reglas
         "gemini_only_for_code": True,  # sin código de por medio, lo "medium" se queda en local
+    },
+    "web": {
+        "enabled": True,              # tareas de internet: siempre Gemini; false desactiva buscar, leer, descargar y navegador
+        "allow_lan": False,           # true permite abrir equipos de la red local (localhost siempre está permitido)
+        "max_download_mb": 300,
+        "max_calls": 60,              # llamadas web por tarea
+        "search_region": "mx-es",
+        "browser": "",                # vacío = Brave, Chrome o Chromium, el primero que exista; o una ruta
+        "headless": "auto",           # auto = con ventana si hay pantalla; true = nunca ventana
+        "display": ":0",              # pantalla a probar cuando el servicio de usuario no hereda DISPLAY
     },
     "agent": {
         "max_steps": 15,
