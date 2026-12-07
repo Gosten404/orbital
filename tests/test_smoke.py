@@ -2012,6 +2012,18 @@ def v0230():
     if have("pdftotext"):
         r = asyncio.run(tools.grep_text({"pattern": "jamboree", "path": str(d), "include": ["pdf"]}, 4000))
         assert "informe.pdf:1" in r.replace("\\", "/") or "informe.pdf:" in r, r
+    # grep: los PDF más recientes primero y aviso de tope
+    many = Path(tempfile.mkdtemp())
+    for i in range(65):
+        make_pdf(many / f"v{i:02d}.pdf", ["relleno"])
+        os.utime(many / f"v{i:02d}.pdf", (1_700_000_000 + i * 100,) * 2)
+    make_pdf(many / "nuevo.pdf", ["raro unico"]); os.utime(many / "nuevo.pdf", (1_800_000_000,) * 2)
+    r = asyncio.run(tools.grep_text({"pattern": "raro", "path": str(many), "include": ["pdf"]}, 4000))
+    assert "nuevo.pdf" in r and "INCOMPLETO" in r, r
+    # name: nombre pedido por el usuario
+    r = run("pdf", {"op": "images", "source": str(pdf), "pages": "1", "dpi": 50, "name": "rifajambo.png"})
+    assert (d / "rifajambo.png").exists(), r
+    assert convert.out_stem({"name": "a/b.png"}, "x") == "a_b" and convert.out_stem({}, "x") == "x"
     # image
     from PIL import Image
     Image.new("RGB", (200, 100), "red").save(d / "a.png")

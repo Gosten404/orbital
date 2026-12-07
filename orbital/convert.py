@@ -22,6 +22,7 @@ MODEL_TOOLS = {"translate", "digest"}
 TOOL_NAMES = PDF_TOOLS | MODEL_TOOLS
 
 DOCS = """\
+- Todas las de abajo aceptan "name"?: nombre del resultado SIN extensión ("rifajambo" -> rifajambo.png); no hace falta renombrar después con move ni mv.
 - pdf {"op": "info|images|extract|split|merge|rotate|text", "source": str|[str], "pages"?: "2"|"1-3,5"|"all", "dest"?: carpeta, "dpi"?: int, "format"?: "png|jpg", "angle"?: 90|180|270}: PDF → imágenes por página (images), páginas sueltas a otro PDF (extract), un PDF por página (split), unir (merge), girar (rotate), texto a .txt (text), datos (info). Escribe archivos nuevos junto al origen; no sobrescribe.
 - image {"source": str|[str]|glob, "to"?: "png|jpg|webp|gif|pdf", "resize"?: "50%"|"800x600"|"w800"|"h600", "rotate"?: grados, "crop"?: "x,y,ancho,alto", "grayscale"?: bool, "quality"?: 1-100, "dest"?: carpeta}: convertir, redimensionar, girar, recortar; varios archivos de una vez.
 - doc {"source": str|[str], "to": "pdf|docx|odt|txt|md|html|epub", "dest"?: carpeta}: convertir documentos (LibreOffice para office, pandoc para md/html/epub/txt).
@@ -75,6 +76,16 @@ def unique(p: Path) -> Path:
         if not q.exists():
             return q
     raise ToolError(f"demasiadas copias de {p.name}")
+
+
+def out_stem(args: dict, default: str, index: int | None = None, many: bool = False) -> str:
+    """Nombre base del resultado: el que pide el usuario ('name'), sin extensión ni rutas, o el predeterminado."""
+    name = str(args.get("name") or "").strip()
+    if not name:
+        return default
+    name = re.sub(r"[\\/]+", "_", name)
+    name = re.sub(r"\.(png|jpe?g|webp|gif|pdf|txt|docx?|odt|md|html|epub|mp3|wav|mp4)$", "", name, flags=re.I) or default
+    return f"{name}_{index}" if many and index else name
 
 
 def parse_pages(spec, total: int | None = None, cap: int = 200) -> list[int]:
@@ -232,7 +243,7 @@ async def pdf_tool(args: dict) -> str:
         need("pdfunite")
         if len(srcs) < 2:
             raise ToolError("merge necesita 2 PDF o más en 'source'")
-        out = unique(outdir(args, srcs[0]) / f"{srcs[0].stem}_unido.pdf")
+        out = unique(outdir(args, srcs[0]) / f"{out_stem(args, srcs[0].stem + '_unido')}.pdf")
         rc, _, err = await sh(["pdfunite", *map(str, srcs), str(out)], 120)
         if rc:
             raise ToolError(f"pdfunite falló: {err.strip()[:160]}")
@@ -256,7 +267,7 @@ async def pdf_tool(args: dict) -> str:
             tmp = base.with_suffix(".jpg" if fmt == "jpg" else ".png")
             if rc or not tmp.exists():
                 raise ToolError(f"pdftoppm falló en la página {n}: {err.strip()[:120]}")
-            out = unique(d / f"{src.stem}_p{n}.{fmt}")
+            out = unique(d / f"{out_stem(args, f'{src.stem}_p{n}', n, len(pages) > 1)}.{fmt}")
             shutil.move(str(tmp), out)
             made.append(out)
         return f"IMÁGENES {len(made)} ({dpi} dpi, {fmt}):\n" + "\n".join(str(m) for m in made)
@@ -271,7 +282,7 @@ async def pdf_tool(args: dict) -> str:
                     raise ToolError(f"pdfseparate falló: {err.strip()[:120]}")
                 files.append(f)
             label = str(args.get("pages")).replace(",", "_").replace(" ", "")
-            out = unique(d / f"{src.stem}_p{label}.pdf")
+            out = unique(d / f"{out_stem(args, f'{src.stem}_p{label}')}.pdf")
             if len(files) == 1:
                 shutil.copy(files[0], out)
             else:
@@ -298,7 +309,7 @@ async def pdf_tool(args: dict) -> str:
         if angle not in (90, 180, 270):
             raise ToolError("angle: 90, 180 o 270")
         sel = "1-z" if str(args.get("pages", "all")).lower() == "all" else ",".join(map(str, pages))
-        out = unique(d / f"{src.stem}_giro{angle}.pdf")
+        out = unique(d / f"{out_stem(args, f'{src.stem}_giro{angle}')}.pdf")
         rc, _, err = await sh(["qpdf", f"--rotate=+{angle}:{sel}", str(src), str(out)], 120)
         if rc not in (0, 3):
             raise ToolError(f"qpdf falló: {err.strip()[:160]}")
@@ -307,7 +318,7 @@ async def pdf_tool(args: dict) -> str:
         text = await read_any(src, args.get("pages"))
         if not args.get("dest"):
             return text[:6000] + (f"\n…[{len(text)} caracteres en total; usar dest para guardarlo]" if len(text) > 6000 else "")
-        out = unique(d / f"{src.stem}.txt")
+        out = unique(d / f"{out_stem(args, src.stem)}.txt")
         out.write_text(text, encoding="utf-8")
         return f"TEXTO {len(text)} caracteres -> {out}"
     raise ToolError("op: info, images, extract, split, merge, rotate o text")
@@ -352,10 +363,10 @@ async def image_tool(args: dict) -> str:
         from PIL import Image, ImageOps   # noqa: PLC0415
     except ImportError:
         Image = None
-    for src in srcs:
+    for k, src in enumerate(srcs, 1):
         ext = to or src.suffix.lower().lstrip(".").replace("jpeg", "jpg")
         suffix = "" if to and to != src.suffix.lower().lstrip(".") else "_mod"
-        out = unique(outdir(args, src) / f"{src.stem}{suffix}.{ext}")
+        out = unique(outdir(args, src) / f"{out_stem(args, src.stem + suffix, k, len(srcs) > 1)}.{ext}")
         if Image is not None:
             with Image.open(src) as im:
                 im = ImageOps.exif_transpose(im)
@@ -403,7 +414,7 @@ async def doc_tool(args: dict) -> str:
     done = []
     for src in sources(args)[:50]:
         d = outdir(args, src)
-        out = unique(d / f"{src.stem}.{to}")
+        out = unique(d / f"{out_stem(args, src.stem)}.{to}")
         ext = src.suffix.lower()
         if ext in OFFICE or (to == "pdf" and ext in {".html", ".htm", ".txt", ".md"} and not shutil.which("pandoc")):
             need("soffice")
@@ -445,7 +456,7 @@ async def media_tool(args: dict) -> str:
     to = str(args.get("to") or "").lower().lstrip(".")
     if not to:
         raise ToolError("media necesita 'to' (mp3, wav, mp4, gif…)")
-    out = unique(outdir(args, src) / f"{src.stem}.{to}")
+    out = unique(outdir(args, src) / f"{out_stem(args, src.stem)}.{to}")
     cmd = ["ffmpeg", "-nostdin", "-n", "-loglevel", "error"]
     if args.get("start"):
         cmd += ["-ss", str(args["start"])]
@@ -486,7 +497,7 @@ async def ocr_tool(args: dict) -> str:
                 raise ToolError(f"tesseract falló: {err.strip()[:120]}")
             parts.append((f"--- página {n} ---\n" if n else "") + text.strip())
     text = "\n\n".join(parts)
-    out = unique(outdir(args, src) / f"{src.stem}_ocr.txt")
+    out = unique(outdir(args, src) / f"{out_stem(args, src.stem + '_ocr')}.txt")
     out.write_text(text, encoding="utf-8")
     return f"OCR {len(text)} caracteres ({lang}) -> {out}\n{text[:400]}"
 

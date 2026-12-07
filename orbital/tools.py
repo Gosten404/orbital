@@ -121,8 +121,9 @@ def _prune_args() -> list[str]:
     return ["(", *prune, ")", "-prune", "-o"]
 
 
-def _grep_walk(root: Path, pattern: str, include: set[str], deadline: float) -> tuple[list[str], int, int]:
-    """Busca el patrón dentro de archivos de texto y PDF (pdftotext). Devuelve (líneas, archivos, PDF leídos)."""
+def _grep_walk(root: Path, pattern: str, include: set[str], deadline: float) -> tuple[list[str], int, int, int]:
+    """Busca el patrón en archivos de texto y PDF (pdftotext), los MÁS RECIENTES primero.
+    Devuelve (líneas, archivos leídos, PDF leídos, PDF sin leer por el tope)."""
     import os
     import re
     import shutil
@@ -132,47 +133,58 @@ def _grep_walk(root: Path, pattern: str, include: set[str], deadline: float) -> 
         rx = re.compile(_norm_keep_case(pattern), re.I)
     except re.error:
         rx = re.compile(re.escape(_norm_keep_case(pattern)), re.I)
-    out: list[str] = []
-    scanned = pdfs = 0
+    cand: list[tuple[float, Path, str]] = []
     base = len(root.parts)
-    can_pdf = bool(shutil.which("pdftotext"))
     for d, dirs, files in os.walk(root):
         dirs[:] = [x for x in dirs if x not in HEAVY_DIRS and not x.startswith(".")]
         if len(Path(d).parts) - base >= 4:
             dirs[:] = []
         for f in files:
-            if time.monotonic() > deadline or len(out) >= 60:
-                return out, scanned, pdfs
             full = Path(d) / f
             ext = full.suffix.lower().lstrip(".")
             if include and ext not in include:
                 continue
             try:
-                if ext == "pdf":
-                    if not can_pdf or pdfs >= 60 or full.stat().st_size > 30_000_000:
-                        continue
-                    pdfs += 1
-                    text = subprocess.run(["pdftotext", "-q", str(full), "-"], capture_output=True, text=True, timeout=15).stdout
-                else:
-                    if full.stat().st_size > 2_000_000:
-                        continue
-                    raw = full.read_bytes()
-                    if b"\x00" in raw[:2048]:
-                        continue
-                    text = raw.decode("utf-8", errors="replace")
-            except (OSError, subprocess.SubprocessError):
-                continue
-            scanned += 1
-            n = 0
-            for i, line in enumerate(text.splitlines(), 1):
-                m = rx.search(_norm_keep_case(line))
-                if m:
-                    a = max(0, m.start() - 60)
-                    out.append(f"{full}:{i}: " + line.strip()[a:a + 160] if a else f"{full}:{i}: " + line.strip()[:160])
-                    n += 1
-                    if n >= 5 or len(out) >= 60:
-                        break
-    return out, scanned, pdfs
+                cand.append((full.stat().st_mtime, full, ext))
+            except OSError:
+                pass
+    cand.sort(key=lambda c: c[0], reverse=True)
+    out: list[str] = []
+    scanned = pdfs = skipped = 0
+    can_pdf = bool(shutil.which("pdftotext"))
+    for _, full, ext in cand:
+        if time.monotonic() > deadline or len(out) >= 60:
+            skipped += sum(1 for c in cand if c[2] == "pdf") - pdfs if can_pdf else 0
+            break
+        try:
+            if ext == "pdf":
+                if not can_pdf or full.stat().st_size > 30_000_000:
+                    continue
+                if pdfs >= 60:
+                    skipped += 1
+                    continue
+                pdfs += 1
+                text = subprocess.run(["pdftotext", "-q", str(full), "-"], capture_output=True, text=True, timeout=15).stdout
+            else:
+                if full.stat().st_size > 2_000_000:
+                    continue
+                raw = full.read_bytes()
+                if b"\x00" in raw[:2048]:
+                    continue
+                text = raw.decode("utf-8", errors="replace")
+        except (OSError, subprocess.SubprocessError):
+            continue
+        scanned += 1
+        n = 0
+        for i, line in enumerate(text.splitlines(), 1):
+            m = rx.search(_norm_keep_case(line))
+            if m:
+                a = max(0, m.start() - 60)
+                out.append(f"{full}:{i}: " + line.strip()[a:a + 160])
+                n += 1
+                if n >= 5 or len(out) >= 60:
+                    break
+    return out, scanned, pdfs, max(skipped, 0)
 
 
 def _norm_keep_case(t: str) -> str:
@@ -186,8 +198,9 @@ async def grep_text(args: dict, max_out: int) -> str:
     pattern = str(args.get("pattern") or "")
     inc = args.get("include") or args.get("ext") or []
     include = {x.lower().lstrip(".") for x in ([inc] if isinstance(inc, str) else inc)}
-    lines, scanned, pdfs = await asyncio.to_thread(_grep_walk, _p(args), pattern, include, time.monotonic() + 25)
-    head = f"[grep {pattern!r}] {len(lines)} coincidencias en {scanned} archivos" + (f" ({pdfs} PDF)" if pdfs else "")
+    lines, scanned, pdfs, skipped = await asyncio.to_thread(_grep_walk, _p(args), pattern, include, time.monotonic() + 25)
+    head = (f"[grep {pattern!r}] {len(lines)} coincidencias en {scanned} archivos" + (f" ({pdfs} PDF)" if pdfs else "")
+            + (f"; INCOMPLETO: {skipped} PDF más antiguos sin leer (tope 60; acotar con path o include)" if skipped else ""))
     if not lines:
         return head + " (sin resultados)"
     return (head + "\n" + "\n".join(lines))[:max_out]
