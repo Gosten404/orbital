@@ -1451,10 +1451,14 @@ class Brain:
                     if state["conn_fail"] < cap and provider is self.gemini:
                         wait = min(2 + state["conn_fail"] * 0.5, 8)
                         await io.status(f"   [~] Gemini sin conexión ({state['conn_fail']}/{cap}); "
-                                        f"siguiente intento en {wait:.0f} s")
+                                        f"siguiente intento en {wait:.0f} s · {str(e)[:150]}")
                         mem.note(f"Gemini sin conexión ({state['conn_fail']}/{cap}); nuevo intento")
                         await asyncio.sleep(wait)
                         continue
+                    if ts.get("_web"):   # el modelo local no sabe navegar: no se baja, se conserva el avance
+                        mem.note("Gemini sin respuesta en tarea de internet: detenida sin pasar a local")
+                        return (f"[!] Gemini no respondió tras {state['conn_fail']} intentos ({str(e)[:160]}). "
+                                "Tarea de internet: no se pasa al modelo local. Lo avanzado quedó en la bitácora; /resume la continúa.")
                     provider = await self.drop_to_local(s, io, mem, cap)
                     fallbacks = self.fallbacks_after(provider)  # ya sin Gemini: recalculo la escalera
                     state["conn_fail"] = 0
@@ -1985,6 +1989,11 @@ class Brain:
             if not s.policy.autonomous or s.policy.level < 1:
                 if not await io.confirm(f"browser {args.get('op')}: {str(args.get('selector') or args.get('text') or args.get('js') or args.get('key') or '')[:80]}"):
                     return "RECHAZADO: el usuario lo rechazó"
+        if name == "web_search":   # 8 búsquedas casi iguales gastaron 8 pasos: tras 3 hay que elegir
+            ts["_searches"] = ts.get("_searches", 0) + 1
+            if ts["_searches"] > 4:
+                return ("BLOQUEADO: 4 búsquedas ya hechas. Elegir un candidato de los resultados anteriores: sondear con web_download probe "
+                        "o leer su ficha con web_fetch, y descargar. Si ninguno sirve, informar qué se encontró.")
         shown = args.get("url") or args.get("query") or args.get("op") or ""
         await io.status(f"   [>] {name} {str(shown)[:90]}")
         t0 = time.monotonic()
@@ -2010,6 +2019,8 @@ class Brain:
         except Exception as e:  # noqa: BLE001
             out = f"ERROR: {type(e).__name__}: {str(e)[:200]}"
         out, hidden = redact(out)
+        if name == "web_search" and ts.get("_searches", 0) >= 3 and not out.startswith("ERROR"):
+            out += "\n[aviso: ya van 3 búsquedas; con estos resultados hay que elegir y sondear/descargar, no buscar de nuevo]"
         self.log({"ev": "tool", "tool": name, "args": {k: v for k, v in args.items() if not k.startswith("_")},
                   "secs": round(time.monotonic() - t0, 2), "out": out[:500]})
         return out

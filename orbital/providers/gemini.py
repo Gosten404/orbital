@@ -97,7 +97,8 @@ class Gemini:
             try:
                 transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0") if self.ipv4_only \
                     else httpx.AsyncHTTPTransport()
-                async with httpx.AsyncClient(timeout=httpx.Timeout(self.read_timeout, connect=10),
+                # 25, 45, 65, 90 s: un paso lento no es una red caída
+                async with httpx.AsyncClient(timeout=httpx.Timeout(self.read_timeout * min(1 + 0.8 * (attempt - 1), 3.6), connect=10),
                                              transport=transport) as c:
                     r = await c.post(url, headers=headers, json=body)
             except (httpx.ConnectTimeout, httpx.ReadTimeout, httpx.ConnectError, httpx.ReadError,

@@ -2291,3 +2291,54 @@ async def _err(bw, args):
 
 v0232()
 print("0.2.32 OK")
+
+
+def v0233():
+    import asyncio, tempfile
+    from pathlib import Path
+    from orbital import config, core
+    from orbital.permissions import Policy
+    from orbital.providers import ProviderError
+
+    # tarea web + Gemini sin respuesta: NO baja a local (no sabe navegar), conserva el avance y dice cómo seguir
+    class Dead:
+        name = "gemini:test"; model = None; retries = 4; remote = True; watchdog = None
+        def __init__(self): self.off = False
+        @property
+        def available(self): return not self.off
+        def disable(self): self.off = True
+        def reset(self): self.off = False
+        async def chat(self, msgs, json_mode=False, temperature=0.3):
+            raise ProviderError("Gemini no respondió (último: ReadTimeout)", fatal=True, network=True)
+    b = core.Brain(config.DEFAULTS, lambda e: None, Path(tempfile.mkdtemp()))
+    dead = Dead(); b.gemini = dead
+    async def boom(*a, **k): raise AssertionError("no debe bajar a local")
+    b.pick_local = boom
+    async def nosleep(*a, **k): return None
+    real = core.asyncio.sleep; core.asyncio.sleep = nosleep
+    try:
+        s = core.Session(); s.web_task = True; s.policy = Policy(autonomous=True, level=1, folders=[Path("/tmp")])
+        io = IO()
+        ans = asyncio.run(b.run_agent("busca algo en internet", s, io, dead))
+    finally:
+        core.asyncio.sleep = real
+    assert ans.startswith("[!] Gemini no respondió") and "/resume" in ans and "ReadTimeout" in ans, ans
+    assert any("ReadTimeout" in str(e) for e in io.out), "el estado debe mostrar la causa real"
+
+    # tope de búsquedas repetidas
+    b2 = core.Brain(config.DEFAULTS, lambda e: None, Path(tempfile.mkdtemp()))
+    gem = type("G", (), {"remote": True})()
+    s2 = core.Session(); s2.policy = Policy(autonomous=True, level=1, folders=[Path("/tmp")])
+    ts = {"_provider": gem, "_web": True}
+    import orbital.web as webmod
+    async def fake_run(name, args, cfg, mo, dest, temp): return "[web_search] 1 resultado"
+    real_run = webmod.run_tool; webmod.run_tool = fake_run
+    try:
+        outs = [asyncio.run(b2.web_tool("web_search", {"query": f"q{i}"}, s2, IO(), ts)) for i in range(5)]
+    finally:
+        webmod.run_tool = real_run
+    assert "ya van 3" in outs[2] and "ya van 3" not in outs[1] and outs[3].count("aviso") == 1 and outs[4].startswith("BLOQUEADO"), outs
+
+
+v0233()
+print("0.2.33b OK")

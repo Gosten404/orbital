@@ -87,6 +87,11 @@ class Browser:
 
     # ---------- ciclo de vida
     def kill(self) -> None:
+        if self.reader is not None and not self.reader.done():
+            try:
+                self.reader.cancel()
+            except RuntimeError:   # el bucle ya se cerró
+                pass
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try:
