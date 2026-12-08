@@ -2166,7 +2166,7 @@ def v0232():
         def log_message(self, *a): pass
         def do_GET(self):
             p = self.path
-            routes = {"/page": ("text/html", PAGE.encode()), "/book.pdf": ("application/pdf", PDF), "/fake.pdf": ("text/html", b"<html>muro</html>"),
+            routes = {"/page": ("text/html", PAGE.encode()), "/book.pdf": ("application/pdf", PDF), "/fake.pdf": ("text/html", b"<html>muro</html>"), "/big.pdf": ("application/pdf", b"%PDF-1.4\n" + b"y" * 3_000_000 + b"\n%%EOF"),
                       "/i/a.png": ("image/png", png(32, 32)), "/i/b.png": ("image/png", png(400, 200)), "/i/c.png": ("image/png", png(300, 300)),
                       "/i/d.png": ("image/png", png(1200, 800)), "/i/e.png": ("image/png", png(50, 90))}
             if p == "/go":
@@ -2198,8 +2198,15 @@ def v0232():
     assert "<button" in run("web_fetch", {"url": base + "/page", "mode": "html"})
     assert "HTTP 404" in run("web_fetch", {"url": base + "/nada"})
 
+    msgs = []
+    async def prog(m): msgs.append(m)
+    sz = asyncio.run(web.probe_size(base + "/book.pdf", cfg)); assert sz == (len(PDF), "application/pdf"), sz
+    web.PROGRESS_EVERY = 0
+    out = asyncio.run(web.run_tool("web_download", {"url": base + "/big.pdf", "name": "grande", "expect": "pdf"}, cfg, 6000, d, temp, progress=prog))
+    web.PROGRESS_EVERY = 2.5
+    assert out.startswith("DESCARGADO") and msgs and msgs[0].startswith("descargando") and "MB/s" in msgs[0] and "/3.0" in msgs[-1], (out, msgs[:2])
     pr = run("web_download", {"url": base + "/book.pdf", "probe": True})
-    assert pr.startswith(web.UNTRUSTED) and "PDF" in pr and "no se descargó" in pr and not list(d.glob("*.pdf")), pr
+    assert pr.startswith(web.UNTRUSTED) and "PDF" in pr and "no se descargó" in pr and not list(d.glob("book*.pdf")) and not (d / "calculo.pdf").exists(), pr
     out = run("web_download", {"url": base + "/book.pdf", "name": "calculo", "expect": "pdf"}, d)
     assert "EVIDENCIA DEL ARCHIVO" in out, out   # el PDF de prueba es inválido: igual debe informar, sin romper
     assert out.startswith("DESCARGADO") and (d / "calculo.pdf").read_bytes() == PDF, out
@@ -2331,7 +2338,7 @@ def v0233():
     s2 = core.Session(); s2.policy = Policy(autonomous=True, level=1, folders=[Path("/tmp")])
     ts = {"_provider": gem, "_web": True}
     import orbital.web as webmod
-    async def fake_run(name, args, cfg, mo, dest, temp): return "[web_search] 1 resultado"
+    async def fake_run(name, args, cfg, mo, dest, temp, progress=None): return "[web_search] 1 resultado"
     real_run = webmod.run_tool; webmod.run_tool = fake_run
     try:
         outs = [asyncio.run(b2.web_tool("web_search", {"query": f"q{i}"}, s2, IO(), ts)) for i in range(5)]

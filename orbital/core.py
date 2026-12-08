@@ -1980,8 +1980,13 @@ class Brain:
             target = dest or s.cwd
             if s.policy.is_protected(target) or s.policy.is_secret(target):
                 return "RECHAZADO: carpeta protegida o secreta"
+            size_note = ""
+            if name == "web_download" and not args.get("probe"):
+                nbytes, kind = await webmod.probe_size(str(args.get("url", "")), wcfg)
+                if nbytes:
+                    size_note = f" [{nbytes / 1e6:.1f} MB{', ' + kind if kind else ''}]"
             if not s.policy.autonomous:
-                if not await io.confirm(f"{name}: {args.get('url', '')[:80]} -> {target}"):
+                if not await io.confirm(f"{name}: {args.get('url', '')[:80]}{size_note} -> {target}"):
                     return "RECHAZADO: el usuario lo rechazó"
             elif not (s.policy.level >= 1 and s.policy.in_folders(target)):
                 return "RECHAZADO: fuera del nivel o de las carpetas permitidas"
@@ -2005,7 +2010,7 @@ class Brain:
                     self._browser = browsermod.Browser(wcfg, self.data_dir)
                 out = await self._browser.run(args, max_out, temp)
             else:
-                out = await webmod.run_tool(name, args, wcfg, max_out, dest or s.cwd, temp)
+                out = await webmod.run_tool(name, args, wcfg, max_out, dest or s.cwd, temp, progress=lambda m: io.status("   [~] " + m))
                 if name == "web_search" and out.startswith("ERROR"):   # el buscador sin navegador suele bloquear: se repite con el navegador
                     if getattr(self, "_browser", None) is None:
                         self._browser = browsermod.Browser(wcfg, self.data_dir)

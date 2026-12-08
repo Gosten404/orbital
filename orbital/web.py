@@ -33,6 +33,7 @@ DOCS = """\
 - web_download {"url": str, "probe"?: true (solo tipo y tamaño, sin bajar: usarlo para elegir entre varios enlaces), "dest"?: carpeta, "name"?: nombre sin extensión, "expect"?: "pdf|image|zip"}: descarga un archivo. Comprueba que sea lo esperado (un PDF debe ser PDF, no una página HTML), el espacio libre y no sobrescribe. Si devuelve una página HTML, buscar el enlace directo con web_fetch mode links.
 - web_images {"url": str, "group_by"?: "size|type|domain|aspect", "min_px"?: int, "limit"?: 60, "list_only"?: bool, "dest"?: carpeta}: imágenes de una página (img, srcset, og:image, fondos CSS). "list_only" = solo contarlas y agruparlas. Sin dest las baja a una carpeta temporal ordenada en categorías (se vacía sola)."""
 
+PROGRESS_EVERY = 2.5   # s entre avisos de progreso al descargar
 ACT_OPS = {"click", "type", "press", "eval"}
 
 
@@ -445,7 +446,7 @@ EXT_BY_CTYPE = {"application/pdf": ".pdf", "image/png": ".png", "image/jpeg": ".
                 "image/svg+xml": ".svg", "application/zip": ".zip", "text/plain": ".txt", "video/mp4": ".mp4", "audio/mpeg": ".mp3"}
 
 
-async def web_download(args: dict, cfg: dict, dest_dir: Path) -> str:
+async def web_download(args: dict, cfg: dict, dest_dir: Path, progress=None) -> str:
     url = str(args.get("url") or "")
     if not url:
         raise WebError("web_download necesita 'url'")
@@ -470,7 +471,7 @@ async def web_download(args: dict, cfg: dict, dest_dir: Path) -> str:
     dest_dir.mkdir(parents=True, exist_ok=True)
     part = dest_dir / f".orbital-{int(time.time() * 1000)}.part"
     try:
-        async with _client(600) as c:
+        async with _client(45) as c:   # 45 s sin recibir datos = estancada (el total no tiene tope de tiempo)
             r, final = await fetch(c, url, bool(cfg.get("allow_lan")), stream=True)
             try:
                 if r.status_code >= 400:
@@ -483,8 +484,15 @@ async def web_download(args: dict, cfg: dict, dest_dir: Path) -> str:
                 if size and size * 1.1 + 200_000_000 > free:
                     raise WebError(f"espacio insuficiente: {size / 1e6:.0f} MB a descargar, {free / 1e9:.1f} GB libres (se deja un margen de 200 MB)")
                 got, head = 0, b""
+                t0, last = time.monotonic(), 0.0
                 with part.open("wb") as fh:
                     async for chunk in r.aiter_bytes(65536):
+                        now = time.monotonic()
+                        if progress is not None and now - last >= PROGRESS_EVERY:
+                            last = now
+                            rate = got / max(now - t0, 0.1)
+                            eta = f" · faltan ~{int((size - got) / rate)} s" if size and rate > 0 else ""
+                            await progress(f"descargando {got / 1e6:.1f}" + (f"/{size / 1e6:.1f}" if size else "") + f" MB · {rate / 1e6:.2f} MB/s{eta}")
                         if not head:
                             head = chunk[:16]
                             if expect and expect in MAGIC and not any(head.lstrip().startswith(m) for m in MAGIC[expect]):
@@ -659,14 +667,27 @@ def classify(tool: str, args: dict) -> str:
     return "write" if writes(tool, args) else "read"
 
 
-async def run_tool(name: str, args: dict, cfg: dict, max_out: int, dest_dir: Path, temp_dir: Path) -> str:
+async def probe_size(url: str, cfg: dict) -> tuple[int, str]:
+    """(bytes, tipo) sin descargar; (0, '') si no se pudo saber. Sirve para avisar el tamaño antes de pedir permiso."""
+    try:
+        async with _client(15) as c:
+            r, _ = await fetch(c, url, bool(cfg.get("allow_lan")), stream=True)
+            try:
+                return int(r.headers.get("content-length", 0) or 0), r.headers.get("content-type", "").split(";")[0]
+            finally:
+                await r.aclose()
+    except (WebError, httpx.HTTPError, ValueError):
+        return 0, ""
+
+
+async def run_tool(name: str, args: dict, cfg: dict, max_out: int, dest_dir: Path, temp_dir: Path, progress=None) -> str:
     try:
         if name == "web_search":
             return await web_search(args, cfg)
         if name == "web_fetch":
             return await web_fetch(args, cfg, max_out)
         if name == "web_download":
-            return await web_download(args, cfg, dest_dir)
+            return await web_download(args, cfg, dest_dir, progress)
         if name == "web_images":
             return await web_images(args, cfg, Path(args["dest"]).expanduser() if args.get("dest") else temp_dir)
     except WebError as e:
