@@ -18,6 +18,7 @@ import socket
 import subprocess
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 
@@ -27,7 +28,7 @@ from .web import UNTRUSTED, WebError, check_url, mark
 CANDIDATES = ["brave-browser", "brave", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser"]
 DOCS = """\
 - browser {"op": str, ...}: navegador real (perfil propio, sin las sesiones del usuario) para páginas con JavaScript y para probar localhost. Ops:
-  open {"url"} · read {"selector"?, "offset"?} texto visible · html {"selector"?, "offset"?} código del DOM · query {"selector"} lista elementos (tag, id, clase, texto, href/src) para elegir selectores · links {"contains"?} · images {"min_px"?} (img, srcset, fondos CSS, con medidas y conteo por tamaño)
+  results (en una página de buscador abierta: título, URL y fragmento de cada resultado) · open {"url"} · read {"selector"?, "offset"?} texto visible · html {"selector"?, "offset"?} código del DOM · query {"selector"} lista elementos (tag, id, clase, texto, href/src) para elegir selectores · links {"contains"?} · images {"min_px"?} (img, srcset, fondos CSS, con medidas y conteo por tamaño)
   click {"selector" | "text" | "x","y"} · type {"selector","text","enter"?,"clear"?} · press {"key": "Enter|Tab|Escape|PageDown|ArrowDown..."} · scroll {"to"?: "top|bottom", "dy"?, "selector"?, "times"?} (times repite para cargar contenido perezoso)
   eval {"js"} ejecuta JavaScript en la página (leer o CAMBIAR el DOM/estilos, como F12) · screenshot {"selector"?, "full_page"?, "dest"?, "name"?} · console (mensajes y errores JS) · network (peticiones fallidas o 4xx/5xx) · back · forward · reload · close
   Tras click/type/scroll devuelve URL y título nuevos. Sin ventana si el servicio no tiene pantalla."""
@@ -273,6 +274,19 @@ class Browser:
                 lines = [f"{total} elementos para {args.get('selector')!r}:"]
                 lines += [f"- <{r['tag']}{'#' + r['id'] if r['id'] else ''}{'.' + r['cls'].split()[0] if r['cls'] else ''}> {r['text']!r} {r['href']}" for r in rows]
                 return mark("\n".join(lines))
+            if op == "results":
+                rows = await self.js("""(() => { const bad = /(^|\\.)(duckduckgo|google|bing|brave|yahoo|startpage)\\./; const seen = new Set(), out = [];
+                  for (const a of document.querySelectorAll('a[href^="http"]')) {
+                    let h; try { h = new URL(a.href); } catch (e) { continue; }
+                    if (bad.test(h.hostname) || seen.has(a.href)) continue;
+                    const t = (a.innerText || '').trim().replace(/\\s+/g, ' ');
+                    if (t.length < 12) continue;
+                    seen.add(a.href);
+                    const box = a.closest('article, li, [data-testid], .result, .g, div') || a.parentElement;
+                    const sn = ((box && box.innerText) || '').replace(/\\s+/g, ' ').replace(t, '').trim().slice(0, 200);
+                    out.push([t.slice(0, 110), a.href, sn]);
+                  } return out.slice(0, 15); })()""")
+                return mark(f"{len(rows)} resultados:\n" + "\n".join(f"{i}. {t} — {urlparse(h).hostname}\n   {h}\n   {sn}" for i, (t, h, sn) in enumerate(rows, 1)))
             if op == "links":
                 needle = str(args.get("contains") or "").lower()
                 rows = await self.js("[...document.querySelectorAll('a[href]')].map(a => [a.innerText.trim().slice(0, 80), a.href])")
