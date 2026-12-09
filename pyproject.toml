@@ -1,6 +1,6 @@
 [project]
 name = "orbital"
-version = "0.2.36"
+version = "0.2.37"
 description = "Asistente local para Linux: enrutador qwen local, Gemini y relevo humano."
 requires-python = ">=3.10"
 license = {text = "GPL-3.0-or-later"}
