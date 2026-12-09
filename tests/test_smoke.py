@@ -2377,5 +2377,38 @@ def v0233():
     assert (td / "x" / "strope.png").exists(), r
 
 
+    # 0.2.37: image_search, sondeo sin permiso, relleno PIL, parte pendiente PDF->PNG, DNS intermitente
+    ov = {"results": [{"title": "Gato astronauta", "url": "https://cdn.x/g.jpg", "width": 800, "height": 600, "filetype": "jpg",
+                       "license": "by", "license_version": "4.0", "creator": "Ana", "foreign_landing_url": "https://x/g"}, {"title": "sin url"}]}
+    rows = _w.parse_openverse(ov, 5)
+    assert len(rows) == 1 and rows[0]["license"] == "BY 4.0" and rows[0]["w"] == 800
+    cm = {"query": {"pages": {"1": {"index": 2, "title": "File:Cat.png", "imageinfo": [{"url": "https://u/Cat.png", "width": 10, "height": 20, "mime": "image/png",
+                              "descriptionurl": "https://c/Cat", "extmetadata": {"LicenseShortName": {"value": "CC BY-SA 4.0"}, "Artist": {"value": "<a href=x>Bob</a>"}}}]},
+                              "2": {"index": 1, "title": "File:Doc.pdf", "imageinfo": [{"url": "https://u/d.pdf", "mime": "application/pdf"}]}}}}
+    rows = _w.parse_commons(cm, 5)
+    assert len(rows) == 1 and rows[0]["title"] == "Cat.png" and rows[0]["author"] == "Bob" and rows[0]["license"] == "CC BY-SA 4.0"
+    assert "image_search" in _w.TOOL_NAMES and "image_search" in _w.DOCS
+    assert _w.classify("web_download", {"probe": True, "url": "x"}) == "read"
+    real_sleep = core.asyncio.sleep
+    async def nosleep2(*a, **k): return None
+    core.asyncio.sleep = nosleep2
+    try:
+        try:
+            asyncio.run(_w.check_url("http://no-existe-orbital.invalid/"))
+            raise AssertionError("debía fallar")
+        except _w.WebError as e:
+            assert "3 intentos" in str(e), e
+    finally:
+        core.asyncio.sleep = real_sleep
+    b3 = core.Brain(config.DEFAULTS, lambda e: None, Path(tempfile.mkdtemp()))
+    s3 = core.Session(); s3.policy = Policy(autonomous=True, level=1, folders=[Path("/tmp")])
+    r = asyncio.run(b3.use_tool("run", {"command": "python3 -c 'from PIL import Image; Image.new(\"RGB\",(9,9)).save(\"a.png\")'"}, s3, IO(), "convierte una pagina del pdf a png", [], {"_title": "convierte una pagina del pdf a png"}))
+    assert r.startswith("RECHAZADO") and "pdf op images" in r, r
+    task = "descarga el libro pdf y convierte a un png llamado strope"
+    assert "PNG" in core.Brain.unmet_note(task, {"did": {"web_download", "run"}})
+    assert "PNG" not in core.Brain.unmet_note(task, {"did": {"pdf:images"}})
+    assert "PNG" not in core.Brain.unmet_note("convierte este png a pdf", {})
+
+
 v0233()
 print("0.2.33b OK")

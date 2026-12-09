@@ -280,7 +280,7 @@ class Browser:
                 lines += [f"- <{r['tag']}{'#' + r['id'] if r['id'] else ''}{'.' + r['cls'].split()[0] if r['cls'] else ''}> {r['text']!r} {r['href']}" for r in rows]
                 return mark("\n".join(lines))
             if op == "results":
-                rows = await self.js("""(() => { const bad = /(^|\\.)(duckduckgo|google|bing|brave|yahoo|startpage)\\./; const seen = new Set(), out = [];
+                rows = await self.js("""(() => { const bad = /(^|\\.)(duckduckgo|google|bing|brave|yahoo|startpage|apple|microsoft)\\./; const seen = new Set(), out = [];
                   for (const a of document.querySelectorAll('a[href^="http"]')) {
                     let h; try { h = new URL(a.href); } catch (e) { continue; }
                     if (bad.test(h.hostname) || seen.has(a.href)) continue;

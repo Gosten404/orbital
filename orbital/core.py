@@ -1542,15 +1542,24 @@ class Brain:
                     # una sola revisión: ¿cumplió TODAS las partes de la petición?
                     state["checked"] = True
                     await io.status("   [?] Verificación final de la petición")
+                    pend = self.unmet_note(ts.get("_title") or task, state)
                     msgs.append({"role": "user", "content": (
                         "REVISIÓN antes de terminar. Petición original del usuario:\n" + task.split("\n")[0] +
+                        (("\nEl registro de acciones muestra SIN CUMPLIR:" + pend.replace("\n\nSin ejecutar (sin acción exitosa):", "")) if pend else "") +
                         "\nDivide la petición en sus partes y comprueba cada una contra lo que realmente hiciste "
                         "(cuidado con instrucciones de varios niveles, p. ej. 'si encuentras X, haz lo que dice X'). "
                         "Si falta algo, continúa con la herramienta necesaria. Si todo está hecho, repite tu respuesta final "
                         "corrigiendo cualquier ruta o dato mal escrito.")})
                     continue
+                pend = self.unmet_note(ts.get("_title") or task, state)
+                if pend and "PNG" in pend and state.get("pushed", 0) < 2 and step < self.cfg["agent"].get("max_steps", 15) - 1:
+                    state["pushed"] = state.get("pushed", 0) + 1   # no se cierra sin hacer lo que consta pendiente
+                    await io.status("   [?] Falta una parte de la petición: continuar")
+                    msgs.append({"role": "user", "content": "No se puede terminar:" + pend.replace("\n\nSin ejecutar (sin acción exitosa):", "") +
+                                 " Usar pdf op pick y pdf op images sobre el PDF descargado."})
+                    continue
                 mem.step(step, thought, "responder", str(act["respuesta"])[:300])
-                return str(act["respuesta"]) + self.unmet_note(ts.get("_title") or task, state)
+                return str(act["respuesta"]) + pend
             name, args = act.get("tool", ""), self.tool_args(act)
             if not args and name in self.REQUIRED_ARG:
                 mem.note("Llamada sin argumentos; salida cruda del modelo: " + json.dumps(act, ensure_ascii=False, default=str)[:400])
@@ -1579,6 +1588,8 @@ class Brain:
             changed = (result.startswith(("MOVIDOS", "DESHECHO", "ELIMINADAS")) if name in self.ORGANIZE
                        else any(l.startswith(("MOVIDOS", "ELIMINADAS")) for l in result.splitlines()) if name == "batch"
                        else name in ("write_file", "run") and not useless)
+            if name in convert.TOOL_NAMES and not result.startswith(("ERROR", "RECHAZADO", "BLOQUEADO")):
+                state.setdefault("did", set()).add(f"{name}:{args.get('op', '')}")
             if changed:
                 did = state.setdefault("did", set())
                 did.add(name)
@@ -1623,6 +1634,7 @@ class Brain:
 
     _PARTS = [
         ("agrupación por fecha", r"por\s+(?:fecha|mes|a[ñn]o)\b|(?:agrupa|ordena|organiza|clasifica|separa)\w*[^.\n]{0,40}fecha de (?:creaci|modif)", ("by_date",)),
+        ("página del PDF convertida a PNG (pdf images sobre el archivo real)", r"(?=.*\bpdf\b)(?=.*\b(?:a|en)\s+(?:un\s+)?png\b)", ("pdf:images",)),
         ("agrupación por similitud", r"similares|parecid|mismo proyecto|relacionad", ("group", "by_date")),
         ("renombrado", _INTENT["rename"] + r"|(?:cambia|renombra|agrega|a[ñn]ade|pon)\w*[^.\n]{0,60}\bnombres?\b[^.\n]{0,100}\b(?:mes|fecha|a[ñn]o)\b", ("rename",)),
         ("eliminación de carpetas vacías", r"(?:borra|elimina|quita)\w*[^.\n]{0,40}vac[ií]as", ("empties",)),
@@ -2144,6 +2156,10 @@ class Brain:
         ts = ts if ts is not None else {}
         if name == "batch":
             return await self.batch_tool(args, s, io, task, trail, ts)
+        if (name == "run" and re.search(r"Image\.new\(|ImageDraw", str(args.get("command", "")))
+                and re.search(r"\bpdf\b|\blibro\b|p[aá]gina", ts.get("_title") or task or "", re.I)):
+            return ("RECHAZADO: no se crean imágenes de relleno con PIL. La imagen sale de la página real del PDF: "
+                    "pdf op pick (elegir página con texto) y pdf op images con pages, name y dest.")
         need = self.REQUIRED_ARG.get(name)
         if need and not args.get(need) and not (need == "source" and args.get("path")):
             return (f"ERROR: {name} sin el argumento '{need}'. Formato exacto: "
