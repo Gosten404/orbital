@@ -446,6 +446,18 @@ EXT_BY_CTYPE = {"application/pdf": ".pdf", "image/png": ".png", "image/jpeg": ".
                 "image/svg+xml": ".svg", "application/zip": ".zip", "text/plain": ".txt", "video/mp4": ".mp4", "audio/mpeg": ".mp3"}
 
 
+def _decode_name(raw: str) -> str:
+    """Nombre de Content-Disposition: percent-encoding o palabras codificadas (=?UTF-8?B?...?=)."""
+    raw = raw.strip()
+    if raw.startswith("=?"):
+        from email.header import decode_header, make_header
+        try:
+            return str(make_header(decode_header(raw)))
+        except Exception:  # noqa: BLE001
+            pass
+    return unquote(raw)
+
+
 async def web_download(args: dict, cfg: dict, dest_dir: Path, progress=None) -> str:
     url = str(args.get("url") or "")
     if not url:
@@ -506,7 +518,7 @@ async def web_download(args: dict, cfg: dict, dest_dir: Path, progress=None) -> 
                 disp = re.search(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)", r.headers.get("content-disposition", ""), re.I)
             finally:
                 await r.aclose()
-        base = _sanitize(unquote(disp.group(1)) if disp else (unquote(Path(urlparse(final).path).name) or "descarga"))
+        base = _sanitize(_decode_name(disp.group(1)) if disp else (unquote(Path(urlparse(final).path).name) or "descarga"))
         if args.get("name"):
             stem = _sanitize(re.sub(r"\.(pdf|png|jpe?g|zip|webp|gif|mp4|mp3|txt)$", "", str(args["name"]), flags=re.I))
             ext = Path(base).suffix or EXT_BY_CTYPE.get(ctype, "")

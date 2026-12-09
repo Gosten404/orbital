@@ -23,7 +23,7 @@ TOOL_NAMES = PDF_TOOLS | MODEL_TOOLS
 
 DOCS = """\
 - Todas las de abajo aceptan "name"?: nombre del resultado SIN extensión ("rifajambo" -> rifajambo.png); no hace falta renombrar después con move ni mv.
-- pdf {"op": "info|images|extract|split|merge|rotate|text", "source": str|[str], "pages"?: "2"|"1-3,5"|"all", "dest"?: carpeta, "dpi"?: int, "format"?: "png|jpg", "angle"?: 90|180|270}: PDF → imágenes por página (images), páginas sueltas a otro PDF (extract), un PDF por página (split), unir (merge), girar (rotate), texto a .txt (text), datos (info). Escribe archivos nuevos junto al origen; no sobrescribe.
+- pdf {"op": "info|pick|images|extract|split|merge|rotate|text", "source": str|[str], "pages"?: "2"|"1-3,5"|"all", "dest"?: carpeta, "dpi"?: int, "format"?: "png|jpg", "angle"?: 90|180|270}: PDF → imágenes por página (images), páginas sueltas a otro PDF (extract), un PDF por página (split), unir (merge), girar (rotate), texto a .txt (text), datos (info), pick = lista páginas con su cantidad de texto y primera línea para ELEGIR una (pages por defecto 1-40; marca la de más texto; 0 caracteres = página-imagen). Una página a PNG con nombre: images + pages + name + dest. Escribe archivos nuevos junto al origen; no sobrescribe.
 - image {"source": str|[str]|glob, "to"?: "png|jpg|webp|gif|pdf", "resize"?: "50%"|"800x600"|"w800"|"h600", "rotate"?: grados, "crop"?: "x,y,ancho,alto", "grayscale"?: bool, "quality"?: 1-100, "dest"?: carpeta}: convertir, redimensionar, girar, recortar; varios archivos de una vez.
 - doc {"source": str|[str], "to": "pdf|docx|odt|txt|md|html|epub", "dest"?: carpeta}: convertir documentos (LibreOffice para office, pandoc para md/html/epub/txt).
 - media {"source": str, "to": "mp3|wav|ogg|mp4|webm|gif|...", "start"?: "00:01:30", "duration"?: "30", "dest"?: carpeta}: convertir/recortar audio y vídeo (ffmpeg).
@@ -143,7 +143,7 @@ def outdir(args: dict, src: Path) -> Path:
 def writes(tool: str, args: dict) -> bool:
     """¿Esta llamada crea o cambia archivos? Decide el permiso (leer libre, escribir con nivel/confirmación)."""
     if tool == "pdf":
-        return str(args.get("op", "")) not in ("info",) and not (args.get("op") == "text" and not args.get("dest"))
+        return str(args.get("op", "")) not in ("info", "pick") and not (args.get("op") == "text" and not args.get("dest"))
     if tool == "replace":
         return not args.get("dry_run")
     if tool in ("digest",):
@@ -254,6 +254,19 @@ async def pdf_tool(args: dict) -> str:
         _, o, _ = await sh(["pdfinfo", str(src)], 30)
         keep = [l for l in o.splitlines() if l.split(":")[0] in ("Title", "Author", "Pages", "Page size", "File size", "Creator", "CreationDate")]
         return f"{src.name}\n" + "\n".join(keep)
+    if op == "pick":
+        need("pdftotext")
+        rng = parse_pages(args.get("pages") or f"1-{min(total, 40)}", total, cap=60)
+        async def one(n: int):
+            _, o, _ = await sh(["pdftotext", "-f", str(n), "-l", str(n), "-layout", str(src), "-"], 30)
+            t = re.sub(r"\s+", " ", o).strip()
+            return n, len(t), t[:70]
+        rows = await asyncio.gather(*(one(n) for n in rng))
+        best = max(rows, key=lambda r: r[1])
+        lines = [f"{src.name}: {total} páginas; vistas {len(rows)}"]
+        lines += [f"  p{n}: {c} caracteres" + (f" · «{first}»" if first else " · (sin texto: imagen)") for n, c, first in rows]
+        lines.append(f"más texto: p{best[0]} ({best[1]} caracteres)" if best[1] else "NINGUNA de esas páginas tiene texto (escaneo): probar otro rango o usar ocr")
+        return "\n".join(lines)
     pages = parse_pages(args.get("pages"), total, cap=200 if op == "split" else 100)
     d = outdir(args, src)
     if op == "images":

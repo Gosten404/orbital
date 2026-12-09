@@ -2347,5 +2347,35 @@ def v0233():
     assert "ya van 3" in outs[2] and "ya van 3" not in outs[1] and outs[3].count("aviso") == 1 and outs[4].startswith("BLOQUEADO"), outs
 
 
+    # 0.2.36: nombre codificado, elegir página con texto, falso positivo "fecha de creación"
+    from orbital import convert, web as _w
+    assert _w._decode_name("=?UTF-8?B?QXB1bnRlcyBkZSBDw6FsY3VsbyBEaWZlcmVuY2lhbCBlIEludGVncmFsLnBkZg==?=") == "Apuntes de Cálculo Diferencial e Integral.pdf"
+    assert _w._decode_name("Libro%20uno.pdf") == "Libro uno.pdf"
+    note = core.Brain.unmet_note("convierte a png y renombra x con la suma de los dígitos de la fecha de creación de la imagen", {})
+    assert "agrupación por fecha" not in note, note
+    assert "agrupación por fecha" in core.Brain.unmet_note("organiza mis archivos por fecha de creación", {})
+    assert convert.writes("pdf", {"op": "pick"}) is False
+    import tempfile as _t
+    td = Path(_t.mkdtemp())
+    def mkpdf(path, texts):
+        objs = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[" + b" ".join(b"%d 0 R" % (3 + 2 * i) for i in range(len(texts))) + b"]/Count %d>>" % len(texts)]
+        fid = 3 + 2 * len(texts)
+        for i, t in enumerate(texts):
+            body = (b"BT /F1 12 Tf 72 700 Td (" + t.encode() + b") Tj ET") if t else b""
+            objs.append(b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents %d 0 R/Resources<</Font<</F1 %d 0 R>>>>>>" % (4 + 2 * i, fid))
+            objs.append(b"<</Length %d>>\nstream\n" % len(body) + body + b"\nendstream")
+        objs.append(b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>")
+        out, offs = b"%PDF-1.4\n", []
+        for i, o in enumerate(objs, 1):
+            offs.append(len(out)); out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+        x = len(out); out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offs)
+        out += b"trailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % (len(objs) + 1, x); Path(path).write_bytes(out)
+    mkpdf(td / "l.pdf", ["", "Portada del libro", "Capitulo uno limites y derivadas de funciones reales"])
+    r = asyncio.run(convert.run_tool("pdf", {"op": "pick", "source": str(td / "l.pdf")}))
+    assert "p1: 0 caracteres" in r and "sin texto" in r and "más texto: p3" in r, r
+    r = asyncio.run(convert.run_tool("pdf", {"op": "images", "source": str(td / "l.pdf"), "pages": "3", "name": "strope", "dest": str(td / "x")}))
+    assert (td / "x" / "strope.png").exists(), r
+
+
 v0233()
 print("0.2.33b OK")

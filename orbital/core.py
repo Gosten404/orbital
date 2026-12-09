@@ -178,6 +178,12 @@ Convertir, traducir y editar archivos:
 - Todo resultado es un archivo NUEVO junto al original (sin sobrescribir). Un PDF no se edita en su sitio:
   extract/merge/split/rotate para páginas; para cambiar texto, doc a docx, editar y volver a pdf.
 - "El más reciente": find y recent ya ordenan por fecha (el primero es el más nuevo); no deducirlo del contenido.
+- Lo derivado de un archivo se hace SOBRE ese archivo: una imagen "de una página del PDF" sale de pdf images con pages, name y dest;
+  nunca una imagen de relleno creada con PIL. Para elegir página: pdf op pick (lista las páginas con su texto) y usar la que sirva.
+- Cada parte de la petición es mandato: listar las partes y no responder hasta cumplir todas.
+- Texto con restricciones (líneas, caracteres, idiomas): escribirlo y VERIFICAR contando con run (longitud de cada línea) antes de responder.
+- "Fecha de creación" de un archivo: stat -c %w ruta (nacimiento); si imprime "-", usar la de modificación y decirlo.
+  "Suma de los dígitos de la fecha" = solo año, mes y día (sin hora); indicar en la respuesta cómo se interpretó.
 Leer, resumir y evaluar documentos:
 - Para resumir, evaluar o calificar un PDF o texto, leerlo COMPLETO con read_file. inspect solo muestra el inicio:
   nunca resumir ni calificar a partir de inspect. Notas y citas se basan en lo leído; sin lectura completa, decirlo.
@@ -1616,7 +1622,7 @@ class Brain:
                 return self.summary("Tarea detenida: ningún modelo de la escalera pudo avanzar.", trail, mem)
 
     _PARTS = [
-        ("agrupación por fecha", r"por\s+(?:fecha|mes|a[ñn]o)\b|fecha de (?:creaci|modif)", ("by_date",)),
+        ("agrupación por fecha", r"por\s+(?:fecha|mes|a[ñn]o)\b|(?:agrupa|ordena|organiza|clasifica|separa)\w*[^.\n]{0,40}fecha de (?:creaci|modif)", ("by_date",)),
         ("agrupación por similitud", r"similares|parecid|mismo proyecto|relacionad", ("group", "by_date")),
         ("renombrado", _INTENT["rename"] + r"|(?:cambia|renombra|agrega|a[ñn]ade|pon)\w*[^.\n]{0,60}\bnombres?\b[^.\n]{0,100}\b(?:mes|fecha|a[ñn]o)\b", ("rename",)),
         ("eliminación de carpetas vacías", r"(?:borra|elimina|quita)\w*[^.\n]{0,40}vac[ií]as", ("empties",)),
