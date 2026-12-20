@@ -2410,5 +2410,21 @@ def v0233():
     assert "PNG" not in core.Brain.unmet_note("convierte este png a pdf", {})
 
 
+    # 0.2.38: "continúa" tras una tarea web sigue en Gemini; pasos propios de tareas web; sin relevo/local al agotarse
+    class Boom2:
+        name = "boom"
+        async def chat(self, *a, **k): raise AssertionError("el enrutador local no debe usarse")
+    b4 = core.Brain(config.DEFAULTS, lambda e: None, Path(tempfile.mkdtemp()))
+    b4.router = Boom2()
+    r = asyncio.run(b4.classify("continúa", IO(), "auto", False, web_follow=True))
+    assert r.get("web") and r["route"] == "medium", r
+    b4.router = Fake("r", ['{"route":"simple","herramientas":false,"complejidad":1}'])
+    r = asyncio.run(b4.classify("continúa", IO(), "local", False, web_follow=True))
+    assert not r.get("web"), r
+    r = asyncio.run(b4.classify("continúa", IO(), "auto", False, web_follow=False))
+    assert not r.get("web"), r
+    assert config.DEFAULTS["web"]["max_steps"] == 30 and "len(linea.strip())" in core.AGENT_PROMPT
+
+
 v0233()
 print("0.2.33b OK")

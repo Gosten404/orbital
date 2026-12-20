@@ -181,7 +181,9 @@ Convertir, traducir y editar archivos:
 - Lo derivado de un archivo se hace SOBRE ese archivo: una imagen "de una página del PDF" sale de pdf images con pages, name y dest;
   nunca una imagen de relleno creada con PIL. Para elegir página: pdf op pick (lista las páginas con su texto) y usar la que sirva.
 - Cada parte de la petición es mandato: listar las partes y no responder hasta cumplir todas.
-- Texto con restricciones (líneas, caracteres, idiomas): escribirlo y VERIFICAR contando con run (longitud de cada línea) antes de responder.
+- Texto con restricciones (líneas, caracteres, idiomas): escribirlo y VERIFICAR contando con run antes de responder.
+  Medir SIEMPRE len(linea.strip()). Rellenar con espacios, puntos o letras para llegar al rango invalida el resultado: reescribir la línea.
+- Elegir una página de PDF: usar una que pick muestre con texto, y decir cuál y por qué.
 - "Fecha de creación" de un archivo: stat -c %w ruta (nacimiento); si imprime "-", usar la de modificación y decirlo.
   "Suma de los dígitos de la fecha" = solo año, mes y día (sin hora); indicar en la respuesta cómo se interpretó.
 Leer, resumir y evaluar documentos:
@@ -510,7 +512,7 @@ class Brain:
             await io.status(f"Router no disponible ({e or 'tiempo agotado'}): ruta medium")
             return {"route": "medium", "herramientas": None, "motivo": "fallback"}
 
-    async def classify(self, text: str, io: IO, mode: str = "auto", autonomous: bool = False) -> dict:
+    async def classify(self, text: str, io: IO, mode: str = "auto", autonomous: bool = False, web_follow: bool = False) -> dict:
         """El enrutador decide ruta y si hace falta usar herramientas.
         /local, /gemini y /human fijan la ruta; el router solo decide lo de las herramientas."""
         forced_route = None
@@ -518,7 +520,7 @@ class Brain:
             if text.startswith(prefix + " "):
                 forced_route, text = route, text[len(prefix) + 1:]
         early = forced_route or ({"local": "simple", "gemini": "medium", "human": "heavy"}.get(mode) if mode != "auto" else None)
-        web = bool((getattr(self, "cfg", None) or {}).get("web", {}).get("enabled", True)) and bool(WEB_RX.search(text)) and early in (None, "medium")
+        web = bool((getattr(self, "cfg", None) or {}).get("web", {}).get("enabled", True)) and bool(WEB_RX.search(text) or (web_follow and FOLLOWUP_RX.search(text))) and early in (None, "medium")
         if web:   # internet: Gemini sí o sí, sin pasar por el enrutador local
             r = {"route": "medium", "herramientas": True, "motivo": "internet: Gemini", "web": True}
             early = "medium"
@@ -572,13 +574,17 @@ class Brain:
                 self.remember_node(s, text, quick)
                 await io.say(quick)
                 return
-        r = await self.classify(text, io, s.mode, s.policy.autonomous)
+        r = await self.classify(text, io, s.mode, s.policy.autonomous, web_follow=bool(getattr(s, "last_web", False)))
         task = r["texto"]
         needs_tools = r.get("herramientas")
         if needs_tools is None:  # ruta forzada: asumimos herramientas si hay sesión autónoma
             needs_tools = s.policy.autonomous
         s.complexity = int(r.get("complejidad") or 2)
         s.web_task = bool(r.get("web"))
+        if s.web_task:
+            s.last_web = True
+        elif not FOLLOWUP_RX.search(text):
+            s.last_web = False   # "continúa" mantiene el tipo de tarea; otra petición lo reinicia
         provider = self.provider_for(r["route"])
         if s.web_task and provider is not self.gemini:
             msg = ("Tarea de internet: requiere Gemini y no está disponible ahora (cuota diaria agotada, sin clave o sin red). "
@@ -1342,6 +1348,8 @@ class Brain:
         mem = TaskMemory(self.data_dir, title, provider.name, s.policy.describe(), s.cwd)
         await io.status(f"[#] Bitácora: {mem.path}")
         ts: dict = {"_title": title, "_web": bool(getattr(s, "web_task", False))}
+        if ts["_web"]:   # tarea de varias partes con red lenta: 15 pasos no alcanzan (se agotaron con el trabajo casi hecho)
+            acfg = dict(acfg, max_steps=max(acfg["max_steps"], int(self.cfg.get("web", {}).get("max_steps", 30))))
         try:
             answer = await self._agent_loop(task, s, io, provider, mem, acfg, ts)
             await self.report_stats(ts.get("_state", {}), io, mem)
@@ -1394,6 +1402,8 @@ class Brain:
         while True:
             if step >= acfg["max_steps"]:
                 # se acabaron los pasos con este proveedor: subir al siguiente antes de rendirse
+                if ts.get("_web"):   # ni el modelo local ni el relevo pueden seguir navegando: se entrega lo hecho
+                    return self.summary(f"No terminé en {acfg['max_steps']} pasos.", trail, mem)
                 kind, val = await self.step_up(fallbacks, io, "se acabaron los pasos", task, s, mem, trail,
                                                skip=state.get("too_slow"))
                 if kind == "switch":
@@ -1552,7 +1562,7 @@ class Brain:
                         "corrigiendo cualquier ruta o dato mal escrito.")})
                     continue
                 pend = self.unmet_note(ts.get("_title") or task, state)
-                if pend and "PNG" in pend and state.get("pushed", 0) < 2 and step < self.cfg["agent"].get("max_steps", 15) - 1:
+                if pend and "PNG" in pend and state.get("pushed", 0) < 2 and step < acfg["max_steps"] - 1:
                     state["pushed"] = state.get("pushed", 0) + 1   # no se cierra sin hacer lo que consta pendiente
                     await io.status("   [?] Falta una parte de la petición: continuar")
                     msgs.append({"role": "user", "content": "No se puede terminar:" + pend.replace("\n\nSin ejecutar (sin acción exitosa):", "") +

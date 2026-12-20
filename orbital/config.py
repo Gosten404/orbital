@@ -61,6 +61,7 @@ DEFAULTS: dict = {
         "enabled": True,              # tareas de internet: siempre Gemini; false desactiva buscar, leer, descargar y navegador
         "allow_lan": False,           # true permite abrir equipos de la red local (localhost siempre está permitido)
         "max_download_mb": 300,
+        "max_steps": 30,              # pasos del agente en tareas de internet (el resto usa agent.max_steps)
         "max_calls": 60,              # llamadas web por tarea
         "search_region": "mx-es",
         "browser": "",                # vacío = Brave, Chrome o Chromium, el primero que exista; o una ruta
