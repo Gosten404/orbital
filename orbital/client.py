@@ -40,6 +40,7 @@ HELP = """[bold]Comandos[/]
   /forget             vaciar el historial de la conversación
   /sound on|off       campana al pedir autorización; doble tono al terminar
   /voice on|off       eventos de voz (inicio, ayuda, error, fin)
+  /wa setup|link|status|contacts|jobs|cancel|inbox|import|stop   WhatsApp (envíos programados; ver README)
   /help · /quit
 [bold]Durante una tarea[/] (línea ↳)
   /cancel  /delete true|false  /touch clear  /state  /note <text>   (otro texto queda en cola)
@@ -74,7 +75,7 @@ LIVE_HELP = "/cancel · /delete true|false · /touch clear · /state · /note <t
 
 KNOWN = {"/quit", "/exit", "/help", "/voice", "/session", "/end", "/cd", "/mode", "/state", "/resume",
          "/forget", "/local", "/gemini", "/human", "/model", "/node", "/plan", "/planmode", "/sound",
-         "/delete", "/undo", "/touch"}
+         "/delete", "/undo", "/touch", "/wa"}
 RENAMED = {"/ayuda": "/help", "/deshacer": "/undo", "/sesion": "/session", "/fin": "/end", "/estado": "/state",
            "/retomar": "/resume", "/olvidar": "/forget", "/modo": "/mode", "/modelo": "/model", "/nodo": "/node",
            "/tocar": "/touch", "/sonido": "/sound", "/voz": "/voice", "/salir": "/quit", "/humano": "/human",
@@ -464,6 +465,8 @@ class Client:
             await self.send({"type": "nodelete", "value": (parse_bool(rest) or "?") if rest.strip() else "?"})
         elif cmd == "/node":
             await self.send(self.parse_nodo(rest))
+        elif cmd == "/wa":
+            await self.send({"type": "wa", "text": rest})
         elif cmd == "/plan":
             await self.send({"type": "user", "text": text})
         elif cmd == "/state":
@@ -484,7 +487,7 @@ class Client:
         self.was_cancelled = False
         t0 = asyncio.get_running_loop().time()
         await self.pump()
-        if cmd not in ("/state", "/session", "/end", "/cd", "/mode", "/model", "/node", "/planmode", "/delete", "/touch", "/voice"):
+        if cmd not in ("/state", "/session", "/end", "/cd", "/mode", "/model", "/node", "/planmode", "/delete", "/touch", "/voice", "/wa"):
             self.beep_done(asyncio.get_running_loop().time() - t0)
 
     async def run(self):

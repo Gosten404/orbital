@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent / "orbital"
-FILES = ["client", "daemon", "core", "organize", "survey", "permissions", "tools", "memory", "monitor", "medir", "nodes"]
+FILES = ["client", "daemon", "core", "organize", "survey", "permissions", "tools", "memory", "monitor", "medir", "nodes", "wa"]
 SINKS = {"status", "say", "confirm", "choose", "relay", "note", "print", "append", "info"}
 OLD_IDS = re.compile(r"\b(leer_archivo|escribir_archivo|pedir_ayuda_humano|previsualizar|por_fecha|min_grupo|max_archivos|"
                      r"mas_de_dias|menos_de_dias|inspeccionar|reemplazar|/noborrar|/deshacer|/ayuda|/sesion)\b|\"ruta\"|\"destino\"|\"origen\"")

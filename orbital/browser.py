@@ -31,6 +31,7 @@ DOCS = """\
   results (en una página de buscador abierta: título, URL y fragmento de cada resultado) · open {"url"} · read {"selector"?, "offset"?} texto visible · html {"selector"?, "offset"?} código del DOM · query {"selector"} lista elementos (tag, id, clase, texto, href/src) para elegir selectores · links {"contains"?} · images {"min_px"?} (img, srcset, fondos CSS, con medidas y conteo por tamaño)
   click {"selector" | "text" | "x","y"} · type {"selector","text","enter"?,"clear"?} · press {"key": "Enter|Tab|Escape|PageDown|ArrowDown..."} · scroll {"to"?: "top|bottom", "dy"?, "selector"?, "times"?} (times repite para cargar contenido perezoso)
   eval {"js"} ejecuta JavaScript en la página (leer o CAMBIAR el DOM/estilos, como F12) · screenshot {"selector"?, "full_page"?, "dest"?, "name"?} · console (mensajes y errores JS) · network (peticiones fallidas o 4xx/5xx) · back · forward · reload · close
+  external {"browser": "firefox|brave|chrome", "url"} abre la URL en el navegador PERSONAL del usuario solo para que la vea (no devuelve contenido; Firefox no se puede controlar, solo abrir). El resto de ops acepta "browser": "brave|chrome|chromium" para elegir motor de los instalados.
   Tras click/type/scroll devuelve URL y título nuevos. Sin ventana si el servicio no tiene pantalla."""
 
 KEYS = {"Enter": (13, "Enter", "\r"), "Tab": (9, "Tab", ""), "Escape": (27, "Escape", ""), "Backspace": (8, "Backspace", ""),
@@ -53,6 +54,29 @@ JS_FIND = """(sel, text) => {
 }"""
 
 
+RESULTS_JS = """(() => { const bad = /(^|\\.)(duckduckgo|google|bing|brave|yahoo|startpage|apple|microsoft)\\./; const seen = new Set(), out = [];
+                  for (const a of document.querySelectorAll('a[href^="http"]')) {
+                    let h; try { h = new URL(a.href); } catch (e) { continue; }
+                    if ((bad.test(h.hostname) && !/^\\/ck\\/a/.test(h.pathname)) || seen.has(a.href)) continue;
+                    const t = (a.innerText || '').trim().replace(/\\s+/g, ' ');
+                    if (t.length < 12) continue;
+                    seen.add(a.href);
+                    const box = a.closest('article, li, [data-testid], .result, .g, div') || a.parentElement;
+                    const sn = ((box && box.innerText) || '').replace(/\\s+/g, ' ').replace(t, '').trim().slice(0, 200);
+                    out.push([t.slice(0, 110), a.href, sn]);
+                  } return out.slice(0, 30); })()"""
+
+
+def open_external(which: str, url: str) -> str:
+    """Abre la URL en el navegador PERSONAL del usuario (Firefox, Brave, Chrome...) para que la vea él. No devuelve contenido."""
+    names = {"firefox": ["firefox", "firefox-esr"], **__import__("orbital.web", fromlist=["BROWSER_NAMES"]).BROWSER_NAMES}
+    exe = next((shutil.which(n) for n in names.get(which.lower(), [which]) if shutil.which(n)), None)
+    if not exe:
+        raise WebError(f"{which} no está instalado")
+    subprocess.Popen([exe, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return f"ABIERTO en {Path(exe).name} (ventana del usuario; el contenido no vuelve al asistente): {url}"
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -60,7 +84,13 @@ def free_port() -> int:
 
 
 def find_browser(preferred: str = "") -> str | None:
-    for name in ([preferred] if preferred else []) + CANDIDATES:
+    from .web import BROWSER_NAMES
+    pref = [preferred] if preferred else []
+    if preferred.lower() in BROWSER_NAMES:   # "brave" | "chrome" | "chromium"
+        pref = BROWSER_NAMES[preferred.lower()]
+    elif preferred.lower() == "firefox":
+        return None   # Firefox no habla CDP: no se puede controlar con este módulo
+    for name in pref + ([] if preferred.lower() in BROWSER_NAMES else CANDIDATES):
         path = shutil.which(name) if name and "/" not in name else (name if name and os.access(name, os.X_OK) else None)
         if path:
             return path
@@ -68,8 +98,9 @@ def find_browser(preferred: str = "") -> str | None:
 
 
 class Browser:
-    def __init__(self, cfg: dict, data_dir: Path):
+    def __init__(self, cfg: dict, data_dir: Path, which: str = ""):
         self.cfg = cfg
+        self.which = which
         self.data_dir = data_dir
         self.proc: subprocess.Popen | None = None
         self.port = 0
@@ -106,7 +137,7 @@ class Browser:
             import websockets
         except ImportError:
             raise WebError("falta el paquete websockets: pip install websockets (o reinstalar con orbital update)")
-        exe = find_browser(str(self.cfg.get("browser", "")))
+        exe = find_browser(self.which or str(self.cfg.get("browser", "")))
         if not exe:
             raise WebError("no hay navegador: instalar Brave, Chrome o Chromium (o indicar web.browser en config.toml)")
         self.port = free_port()
@@ -118,7 +149,7 @@ class Browser:
             env["DISPLAY"] = disp   # servicio de usuario sin pantalla heredada: se usa la principal SI existe
         has_screen = bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"))
         self.headless = headless_cfg is True or headless_cfg == "true" or (headless_cfg == "auto" and not has_screen)
-        profile = self.data_dir / "browser-profile"
+        profile = self.data_dir / ("browser-profile" + (f"-{self.which}" if self.which else ""))
         profile.mkdir(parents=True, exist_ok=True)
         args = [exe, f"--remote-debugging-port={self.port}", "--remote-debugging-address=127.0.0.1", f"--user-data-dir={profile}",
                 "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--window-size=1280,900", "about:blank"]
@@ -148,6 +179,10 @@ class Browser:
         self.reader = asyncio.create_task(self._read())
         for dom in ("Page", "Runtime", "Network", "Log"):
             await self.send(f"{dom}.enable")
+        if self.headless:   # "HeadlessChrome" en el User-Agent dispara los captchas de los buscadores
+            ua = (await self.send("Browser.getVersion")).get("userAgent", "").replace("HeadlessChrome", "Chrome")
+            if ua:
+                await self.send("Network.setUserAgentOverride", {"userAgent": ua, "acceptLanguage": "es-MX,es;q=0.9,en;q=0.5"})
 
     async def _read(self) -> None:
         try:
@@ -280,17 +315,8 @@ class Browser:
                 lines += [f"- <{r['tag']}{'#' + r['id'] if r['id'] else ''}{'.' + r['cls'].split()[0] if r['cls'] else ''}> {r['text']!r} {r['href']}" for r in rows]
                 return mark("\n".join(lines))
             if op == "results":
-                rows = await self.js("""(() => { const bad = /(^|\\.)(duckduckgo|google|bing|brave|yahoo|startpage|apple|microsoft)\\./; const seen = new Set(), out = [];
-                  for (const a of document.querySelectorAll('a[href^="http"]')) {
-                    let h; try { h = new URL(a.href); } catch (e) { continue; }
-                    if (bad.test(h.hostname) || seen.has(a.href)) continue;
-                    const t = (a.innerText || '').trim().replace(/\\s+/g, ' ');
-                    if (t.length < 12) continue;
-                    seen.add(a.href);
-                    const box = a.closest('article, li, [data-testid], .result, .g, div') || a.parentElement;
-                    const sn = ((box && box.innerText) || '').replace(/\\s+/g, ' ').replace(t, '').trim().slice(0, 200);
-                    out.push([t.slice(0, 110), a.href, sn]);
-                  } return out.slice(0, 15); })()""")
+                from .web import decode_redirect
+                rows = [(t, decode_redirect(h), sn) for t, h, sn in await self.js(RESULTS_JS)]
                 return mark(f"{len(rows)} resultados:\n" + "\n".join(f"{i}. {t} — {urlparse(h).hostname}\n   {h}\n   {sn}" for i, (t, h, sn) in enumerate(rows, 1)))
             if op == "links":
                 needle = str(args.get("contains") or "").lower()
@@ -420,6 +446,27 @@ class Browser:
                 await self.settle()
                 return mark(await self.state())
             raise WebError(f"op desconocida: {op} (open, read, html, query, links, images, click, type, press, scroll, eval, screenshot, console, network, back, forward, reload, close)")
+
+    async def serp(self, url: str, engine: str, n: int) -> list[dict]:
+        """Abre la página de resultados de un buscador y devuelve [{title, url, snippet}]."""
+        from .web import BLOCKED_RX, decode_redirect
+        async with self.lock:
+            await self.ensure()
+            self.loaded.clear()
+            await self.send("Page.navigate", {"url": await check_url(url, bool(self.cfg.get("allow_lan")))})
+            try:
+                await asyncio.wait_for(self.loaded.wait(), 25)
+            except asyncio.TimeoutError:
+                pass
+            await self.settle(0.8)
+            peek = str(await self.js("location.href + ' ' + (document.body ? document.body.innerText.slice(0, 700) : '')") or "")
+            if BLOCKED_RX.search(peek):
+                raise WebError(f"{engine} pidió verificación (captcha): bloqueado para consultas automáticas")
+            rows = await self.js(RESULTS_JS)
+        out = [{"title": t, "url": decode_redirect(h), "snippet": sn} for t, h, sn in rows or []]
+        if not out:
+            raise WebError(f"{engine} no devolvió resultados reconocibles")
+        return out[:n]
 
     async def key(self, name: str) -> None:
         code, key, text = KEYS.get(name, (0, name, name if len(name) == 1 else ""))

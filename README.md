@@ -482,3 +482,24 @@ ORBITAL_CONFIG=/nonexistent python3 tests/test_smoke.py   # sin Ollama ni Gemini
 Copyright (C) 2026 Gosten404
 
 Este programa es software libre: se puede redistribuir y modificar bajo los términos de la Licencia Pública General de GNU, versión 3 o (a elección) cualquier versión posterior, publicada por la Free Software Foundation. Se distribuye SIN GARANTÍA, ni siquiera la implícita de comerciabilidad o idoneidad para un fin concreto. Texto completo en `LICENSE`.
+
+
+## WhatsApp: envíos programados
+
+Vía no oficial (Baileys sobre WhatsApp Web). **Riesgo real de bloqueo de la cuenta**, sobre todo con envíos masivos desde un número personal; no existe API oficial para eso.
+
+Activación: `[whatsapp] enabled = true` en `~/.config/orbital/config.toml`, reiniciar `orbitald` y, en el cliente:
+
+```
+/wa setup               # instala el puente Node en ~/.local/share/orbital/wa (requiere node y npm)
+/wa link 5215512345678  # código de vinculación (o /wa link sin número: QR en texto)
+/wa contacts gpo        # contactos con «gpo» en el nombre guardado
+```
+
+Uso (lenguaje natural, tarea normal): «por whatsapp, a todos los que tengan gpo en el contacto mándales hola!, y si tienen gpo 7 mándales adios! mañana a las 12:00 pm».
+Los textos, imágenes (`.jpg/.png/.webp`) y audios (nota de voz en OGG/Opus; ffmpeg convierte otros formatos) van por regla. Reglas: contacto cuyo nombre guardado CONTIENE el texto; gana la más específica; cada contacto recibe un solo mensaje.
+
+Seguridad: vista previa con todos los destinatarios y aprobación en cada envío (también en sesión autónoma); la lista se congela al aprobar; pausa aleatoria entre mensajes, tope por hora y por día; un envío vencido más de 15 min (PC apagada) queda como perdido; un envío interrumpido a medias nunca se repite solo. A Gemini no llegan nombres ni números, solo cantidades. Los mensajes recibidos (`wa_inbox`, `/wa inbox`) se tratan como datos no confiables.
+
+Comandos: `/wa status | jobs | cancel <id> | inbox | import <contactos.vcf> | stop`. Con `dry_run = true` se prueba todo sin enviar.
+Los nombres de contacto llegan de la sincronización de WhatsApp Web y pueden tardar o venir incompletos: si faltan, `/wa import` carga un `.vcf` exportado del teléfono.

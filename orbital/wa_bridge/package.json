@@ -1,0 +1,11 @@
+{
+  "name": "orbital-wa-bridge",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.2.4",
+    "pino": "^9.0.0",
+    "qrcode-terminal": "^0.12.0"
+  }
+}

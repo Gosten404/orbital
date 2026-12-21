@@ -171,6 +171,7 @@ class Daemon:
         self.session.node = self.brain.nodes.get("general") or self.session.node
         self.session.plan_mode = self.cfg["agent"].get("plan_mode", "auto")
         self.busy = asyncio.Lock()
+        self.ios: set = set()
 
     def new_policy(self, **kw) -> Policy:
         code_root = Path(__file__).resolve().parent.parent  # carpeta del proyecto (incluye .venv)
@@ -178,6 +179,7 @@ class Daemon:
 
     async def client(self, reader, writer) -> None:
         io = SocketIO(reader, writer)
+        self.ios.add(io)
         io.on_live = lambda m: self.live(m, io)
         io.voice_cfg, io.summarizer = self.cfg["voice"], self.brain.router
         io.voice = bool(self.cfg["voice"].get("enabled"))
@@ -203,6 +205,7 @@ class Daemon:
         except (ConnectionError, BrokenPipeError):
             pass
         finally:
+            self.ios.discard(io)
             io.reader_task.cancel()
             writer.close()
 
@@ -413,6 +416,8 @@ class Daemon:
                 await io.send({"type": "info", "text": f"Plan: {v} ({txt})"})
             else:
                 await io.send({"type": "info", "text": "Uso: /planmode auto | always | off"})
+        elif t == "wa":
+            await io.send({"type": "info", "text": await self.brain.wa.command(str(msg.get("text") or ""))})
         elif t == "hello":
             await io.send({"type": "info", "text": self.cfg["identity"]["name"]})
 
@@ -430,8 +435,20 @@ async def main() -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
+    wa_task = None
+    if d.cfg.get("whatsapp", {}).get("enabled"):
+        async def notify(text: str) -> None:
+            for c in list(d.ios):
+                try:
+                    await c.send({"type": "info", "text": text})
+                except (ConnectionError, BrokenPipeError):
+                    d.ios.discard(c)
+        wa_task = asyncio.create_task(d.brain.wa.run_forever(notify))
     async with server:
         await stop.wait()
+    if wa_task:
+        wa_task.cancel()
+        await d.brain.wa.bridge.stop()
     sock.unlink(missing_ok=True)
 
 

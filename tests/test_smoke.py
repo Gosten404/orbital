@@ -1,5 +1,5 @@
 """Prueba de humo sin Ollama ni Gemini: proveedores falsos con respuestas guionadas."""
-import asyncio, json, sys, tempfile
+import asyncio, json, sys, tempfile, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from orbital import config
@@ -2340,6 +2340,8 @@ def v0233():
     import orbital.web as webmod
     async def fake_run(name, args, cfg, mo, dest, temp, progress=None): return "[web_search] 1 resultado"
     real_run = webmod.run_tool; webmod.run_tool = fake_run
+    async def fake_multi(args, cfg, io): return "[web_search] 1 resultado"
+    b2.multi_search = fake_multi
     try:
         outs = [asyncio.run(b2.web_tool("web_search", {"query": f"q{i}"}, s2, IO(), ts)) for i in range(5)]
     finally:
@@ -2426,5 +2428,323 @@ def v0233():
     assert config.DEFAULTS["web"]["max_steps"] == 30 and "len(linea.strip())" in core.AGENT_PROMPT
 
 
+    # 0.2.39: varios buscadores fundidos
+    import base64 as _b64
+    real = "https://www.unam.mx/libro/calculo.pdf?utm_source=x"
+    bing_link = "https://www.bing.com/ck/a?!&&p=zz&u=a1" + _b64.urlsafe_b64encode(real.encode()).decode().rstrip("=") + "&ntb=1"
+    assert _w.decode_redirect(bing_link) == real
+    assert _w.decode_redirect("https://www.google.com/url?q=https%3A%2F%2Fa.org%2Fx&sa=U") == "https://a.org/x"
+    assert _w.norm_url("https://www.unam.mx/libro/calculo.pdf/?utm_source=x") == _w.norm_url("http://unam.mx/libro/calculo.pdf")
+    per = {"duckduckgo": [{"title": "A", "url": "https://a.org/1", "snippet": "s"}, {"title": "B largo titulo", "url": "https://b.org/2", "snippet": ""}],
+           "bing": [{"title": "B", "url": bing_link.replace("unam", "unam"), "snippet": "snippet largo de bing"},
+                    {"title": "C", "url": "https://b.org/2/", "snippet": ""}]}
+    m = _w.merge_results(per)
+    assert [x["url"] for x in m][:2] == ["https://b.org/2", real] or m[0]["url"] in ("https://b.org/2", "https://a.org/1"), m
+    both = [x for x in m if len(x["ranks"]) > 1]
+    assert len(both) == 1 and both[0]["ranks"] == {"duckduckgo": 2, "bing": 2} and both[0]["title"] == "B largo titulo", both
+    out = _w.format_merged("q", per, {"google": "captcha"}, 5)
+    assert "★" in out and "[sin google: captcha]" in out and "ddg#2 bing#2" in out, out
+    assert _w.pick_engines({}, {}) == ["duckduckgo", "brave", "bing"] and len(_w.pick_engines({"engines": "all"}, {})) == 4
+    assert _w.engine_url("brave", "a b", {"time": "week"}, {}).endswith("&tf=pw") and "q=a+b" in _w.engine_url("brave", "a b", {}, {})
+    from orbital import browser as _b
+    assert _b.find_browser("firefox") is None
+    try:
+        core.Brain(config.DEFAULTS, lambda e: None, Path(tempfile.mkdtemp())).get_browser({}, "firefox")
+        raise AssertionError("firefox debe rechazarse")
+    except _w.WebError as e:
+        assert "external" in str(e)
+
+    if websockets_ok := (__import__("importlib").util.find_spec("websockets") and _b.find_browser()):
+        import http.server, threading
+        def serp(items):
+            lis = "".join(f'<li><a href="{h}"><h3>{t}</h3></a><p>{sn}</p></li>' for t, h, sn in items)
+            return f"<html><body><ul>{lis}</ul></body></html>".encode()
+        class E(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                if self.path.startswith("/ddg"):
+                    body = serp([("Cuaderno de calculo diferencial UNAM", "https://www.unam.mx/libro/calculo.pdf", "ficha"), ("Otro sitio de matematicas", "https://otro.org/mate", "x")])
+                elif self.path.startswith("/bing"):
+                    body = serp([("Cuaderno de calculo diferencial UNAM", bing_link, "snippet de bing mas largo"), ("Tercer resultado distinto", "https://tercero.net/a", "")])
+                else:
+                    body = b"<html><body>Our systems have detected unusual traffic. captcha</body></html>"
+                self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        es = http.server.ThreadingHTTPServer(("127.0.0.1", 0), E)
+        threading.Thread(target=es.serve_forever, daemon=True).start()
+        eb = f"http://127.0.0.1:{es.server_address[1]}"
+        wc = dict(config.DEFAULTS["web"], engine_urls={"duckduckgo": eb + "/ddg?q={q}", "bing": eb + "/bing?q={q}", "google": eb + "/google?q={q}"}, engines=["duckduckgo", "bing", "google"])
+        b5 = core.Brain(config.DEFAULTS, lambda e: None, Path(tempfile.mkdtemp()))
+        async def no_ddg(*a, **k): raise _w.WebError("bloqueado")
+        real_ddg = _w.ddg_rows; _w.ddg_rows = no_ddg   # fuerza el camino por navegador
+        try:
+            asyncio.set_event_loop(asyncio.new_event_loop())
+            res = asyncio.get_event_loop().run_until_complete(b5.multi_search({"query": "calculo diferencial"}, wc, IO()))
+        finally:
+            _w.ddg_rows = real_ddg
+            for br_ in b5.__dict__.get("_browsers", {}).values():
+                br_.kill()
+            es.shutdown()
+        assert "★" in res and "unam.mx/libro/calculo.pdf" in res and "ddg#1 bing#1" in res and "tercero.net" in res, res
+        assert "[sin google:" in res and "captcha" in res, res
+
+
+    # 0.2.40: calificación 1-5★ con 21 parámetros
+    from orbital import rate as _r
+    assert len(_r.PARAMS) == 21 and len(set(_r.KEYS)) == 21 and _r.PARAMS[0][0] == "source_tier"
+    need = _r.parse_need('"Cálculo diferencial e integral" Arnulfo Andrade UNAM filetype:pdf', "libro pdf")
+    assert need.filetype == "pdf" and need.institutions == ["unam"] and need.entities == ["arnulfo andrade"] and need.wants_official and need.phrases
+    good = {"title": "Cálculo diferencial e integral - Arnulfo Andrade (UNAM)", "url": "https://www.ingenieria.unam.mx/libros/calculo.pdf",
+            "snippet": "Apuntes de cálculo diferencial e integral de Arnulfo Andrade, Facultad de Ingeniería UNAM.", "ranks": {"duckduckgo": 1, "bing": 2}}
+    scribd = {"title": "Descargar gratis calculo diferencial PDF", "url": "https://es.scribd.com/document/1/x", "snippet": "", "ranks": {"brave": 4}}
+    short = {"title": "top 10 trucos de calculo", "url": "http://bit.ly/abc", "snippet": "No creerás", "ranks": {"bing": 9}}
+    spam = {"title": "Calculo diferencial blog", "url": "http://calculo-gratis-1234.xyz/a?utm_source=x&ref=1", "snippet": "mucho calculo", "ranks": {"bing": 2}}
+    other = {"title": "Cuaderno de ejercicios de cálculo diferencial", "url": "https://www.ptolomeo.unam.mx/c.pdf", "snippet": "Cuaderno UNAM", "ranks": {"duckduckgo": 3}}
+    rg, rs, rb, rp, ro = (_r.rate(x, need) for x in (good, scribd, short, spam, other))
+    assert rg["stars"] == 4 and "tope 4★" in " ".join(rg["caps"]), rg   # sin leer la página: máximo 4★
+    assert _r.rate(good, need, {"published": "2012-04-25", "author": "UNAM", "lang": "es"})["stars"] == 5
+    assert rs["stars"] == 1 and rb["stars"] == 1 and rp["stars"] <= 2, (rs["stars"], rb["stars"], rp["stars"])
+    assert ro["stars"] <= 3 and any("autor" in c for c in ro["caps"]), ro
+    assert rg["score"] > ro["score"] > rs["score"] > rb["score"]
+    assert _r.weights(need)["filetype_match"] > _r.weights(_r.parse_need("poema del cielo"))["filetype_match"]
+    news = _r.parse_need("noticias recientes de calculo")
+    assert news.wants_recent
+    fresh = _r.rate({"title": "calculo noticias", "url": "https://a.org/n", "snippet": "calculo noticias recientes", "ranks": {"bing": 1}}, news, {"published": "2026-12-01"})
+    old = _r.rate({"title": "calculo noticias", "url": "https://a.org/n", "snippet": "calculo noticias recientes", "ranks": {"bing": 1}}, news, {"published": "2015-01-01"})
+    assert fresh["params"]["freshness"] > old["params"]["freshness"] and fresh["score"] > old["score"]
+    assert "21" not in _r.explain(rg) and _r.explain(rg).count("[") == 21
+    out = _w.format_merged("calculo", {"duckduckgo": [good], "bing": [scribd, short]}, {}, 5, need)
+    assert out.index("ingenieria.unam.mx") < out.index("scribd.com") < out.index("bit.ly") and "4/5" in out and "1/5" in out and "sin leer" in out, out
+    out = _w.format_merged("calculo", {"duckduckgo": [good], "bing": [scribd, short]}, {}, 5, need, min_stars=3)
+    assert "scribd.com" not in out and "2 resultados bajo 3★ ocultos" in out, out
+    # web_rate contra servidor local: fechas, autor, idioma y archivo
+    import http.server, threading
+    class RH(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            body = (b'<html lang="es"><head><title>Libro de calculo</title><meta name="author" content="Arnulfo Andrade">'
+                    b'<meta property="article:modified_time" content="2026-11-30"></head><body><p>texto</p></body></html>') if self.path == "/ficha" else b"%PDF-1.4 " + b"z" * 5000
+            ct = "text/html" if self.path == "/ficha" else "application/pdf"
+            self.send_response(200); self.send_header("Content-Type", ct); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    rsrv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RH)
+    threading.Thread(target=rsrv.serve_forever, daemon=True).start()
+    rb_ = f"http://127.0.0.1:{rsrv.server_address[1]}"
+    try:
+        out = asyncio.run(_w.web_rate({"urls": [rb_ + "/ficha", rb_ + "/libro.pdf", "http://127.0.0.1:9/nada"], "query": "libro de calculo Arnulfo Andrade", "explain": True}, dict(config.DEFAULTS["web"])))
+    finally:
+        rsrv.shutdown()
+    assert "autor=Arnulfo Andrade" in out and "mod=2026-11-30" in out and "idioma=es" in out and "sin leer" not in out.split("ERROR")[0], out
+    assert "application/pdf" in out or "tamaño=0.0 MB" in out or "libro.pdf" in out
+    assert "ERROR al leer" in out and out.count("source_tier [") == 2, out
+    assert "web_rate" in _w.TOOL_NAMES and "web_rate" in _w.DOCS and _w.classify("web_rate", {}) == "read"
+
+
+    # 0.2.41: autor en minúsculas, verificación del PDF, relleno de versos, imagen que sale del PDF, pick antes de images
+    n41 = _r.parse_need('arnulfo andrade calculo', 'libro "calculo diferencial e integral" de la unam publicado por arnulfo andrade D. en formato pdf. descarga')
+    assert n41.entities == ["arnulfo andrade"] and n41.filetype == "pdf" and n41.phrases == ["calculo diferencial e integral"], n41
+    import shutil as _sh
+    pdir = Path(tempfile.mkdtemp())
+    if _sh.which("pdftotext") and _sh.which("pdfinfo"):
+        from PIL import Image as _I
+        _I.new("RGB", (50, 50), "white").save(pdir / "a.pdf")
+        ev = asyncio.run(_w.pdf_evidence(pdir / "a.pdf", 'libro "calculo diferencial" publicado por arnulfo andrade D. en pdf'))
+        assert ev.count("NO aparece") == 2 and "autor «arnulfo andrade»" in ev, ev
+    b41 = core.Brain(config.DEFAULTS, lambda e: None, Path(tempfile.mkdtemp()))
+    s41 = core.Session(); s41.policy = Policy(autonomous=True, level=2, folders=[Path("/tmp")])
+    job = 'descarga el pdf "x" y convierte a un png; un txt con 5 lineas de 35-40 caracteres'
+    async def go(name, args, ts):
+        return await b41.use_tool(name, args, s41, IO(), job, [], ts)
+    ts41 = {"_title": job}
+    r = asyncio.run(go("run", {"command": "python3 -c \"l='ab'\nwhile len(l)<35: l+=' '\""}, ts41))
+    assert r.startswith("RECHAZADO") and "relleno" in r, r
+    r = asyncio.run(go("run", {"command": "python3 -c \"print('x'.ljust(35))\""}, ts41))
+    assert r.startswith("RECHAZADO"), r
+    r = asyncio.run(go("image_search", {"query": "blue sky"}, ts41))
+    assert r.startswith("RECHAZADO") and "página del PDF" in r, r
+    r = asyncio.run(go("pdf", {"op": "images", "source": str(pdir / "a.pdf")}, ts41))
+    assert r.startswith("RECHAZADO") and "pdf op pick" in r, r
+    ts42 = {"_title": "busca una foto de un gato y convierte a un png"}
+    r = asyncio.run(b41.use_tool("image_search", {"query": "gato"}, s41, IO(), ts42["_title"], [], ts42))
+    assert "página del PDF" not in r, r
+
+
 v0233()
 print("0.2.33b OK")
+
+
+def v0242():
+    import copy, datetime as dt, shutil, subprocess, wave
+    from orbital import wa
+    now = dt.datetime(2026, 12, 19, 22, 0)
+    # --- hora en español
+    for txt, want in [("mañana 12:00 pm", "2026-12-20T12:00"), ("12:00 pm de mañana", "2026-12-20T12:00"), ("hoy 23:30", "2026-12-19T23:30"),
+                      ("en 2 horas", "2026-12-20T00:00"), ("mañana 9am", "2026-12-20T09:00"), ("mañana 12 am", "2026-12-20T00:00"),
+                      ("pasado mañana 8:15 pm", "2026-12-21T20:15"), ("2026-12-25 10:00", "2026-12-25T10:00"), ("a las 6:00", "2026-12-20T06:00"),
+                      ("lunes 7:30", "2026-12-21T07:30"), ("mañana mediodía", "2026-12-20T12:00"), ("", "2026-12-19T22:00")]:
+        got = wa.parse_when(txt, now).isoformat(timespec="minutes")
+        assert got == want, (txt, got, want)
+    try:
+        wa.parse_when("cuando se pueda", now); assert False
+    except wa.WAError:
+        pass
+    # --- selección: «gpo» y «gpo 7» (el más específico gana, un mensaje por contacto)
+    cs = [{"id": f"52155500{i:04d}@s.whatsapp.net", "name": n} for i, n in enumerate(
+        ["Ana gpo 1", "Beto GPO 7", "Carla gpo7", "Dani Grupo", "Eli gpo 70", "Fer gpos", "Gus", "Hugo (gpo)", "Iván Gpo 7 B"])]
+    cs += [{"id": "123-456@g.us", "name": "gpo grupo de chat"}, {"id": "52155509999@s.whatsapp.net", "name": ""}]
+    rules = wa.norm_rules([{"match": "gpo", "text": "hola!"}, {"match": "gpo 7", "text": "adios!"}])
+    rec = {r["name"]: r["rule"] for r in wa.assign(cs, rules)}
+    assert rec == {"Ana gpo 1": 0, "Beto GPO 7": 1, "Carla gpo7": 1, "Eli gpo 70": 0, "Hugo (gpo)": 0, "Iván Gpo 7 B": 1}, rec
+    r2 = wa.norm_rules([{"match": ["gpo"], "exclude": ["gpo 7"], "text": "x"}])
+    assert sorted(wa.assign(cs, r2), key=lambda r: r["name"])[0]["name"] == "Ana gpo 1" and len(wa.assign(cs, r2)) == 3
+    r3 = wa.norm_rules([{"match": "Gus", "exact": True, "text": "x"}, {"numbers": ["+52 1 55 5000 0099"], "text": "y"}])
+    assert {r["name"]: r["rule"] for r in wa.assign(cs, r3)} == {"Gus": 0, "+5215550000099": 1}
+    assert len(wa.assign(cs, wa.norm_rules([{"match": "*", "text": "x"}]))) == 9   # «*» = todos los contactos con nombre, nunca grupos
+    for bad in ([], [{"match": "x"}], [{"match": "x", "text": "a" * 5000}], [{"numbers": ["12"], "text": "x"}], "x"):
+        try:
+            wa.norm_rules(bad); assert False, bad
+        except wa.WAError:
+            pass
+    # --- vcard
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "c.vcf").write_text("BEGIN:VCARD\nFN:Luis gpo 3\nTEL;CELL:+52 155 5111 2222\nEND:VCARD\nBEGIN:VCARD\nFN:Sin tel\nEND:VCARD\n")
+    assert wa.import_vcf(tmp / "c.vcf") == [{"id": "521555111222"[:0] + "5215551112222@s.whatsapp.net", "name": "Luis gpo 3"}]
+
+    # --- planificador con puente de mentira
+    class Stub:
+        def __init__(self): self.sent, self.state, self.fail = [], "open", None
+        async def status(self):
+            if self.state == "off": raise wa.WAError("puente inaccesible (x)")
+            return {"state": self.state}
+        async def contacts(self): return cs
+        async def send(self, jid, part):
+            if self.fail: raise wa.WAError(self.fail)
+            self.sent.append((jid, part["kind"], part.get("text") or part.get("caption") or part.get("path")))
+            return "id"
+        def alive(self): return True
+    cfg = copy.deepcopy(config.DEFAULTS); cfg["whatsapp"].update(enabled=True, min_delay=0, max_delay=0)
+    stub = Stub()
+    m = wa.Manager(cfg, tmp / "d1", bridge=stub)
+    async def nosleep(*a, **k): return None
+    m.sleep = nosleep
+    job = m.plan(rules_raw := [{"match": "gpo", "text": "hola!"}, {"match": "gpo 7", "text": "adios!"}], "mañana 12:00 pm", cs, now)
+    assert job["at"].startswith("2026-12-20T12:00") and len(job["recipients"]) == 6
+    pv = "\n".join(m.preview(job))
+    assert "6 destinatarios" in pv and "«adios!» -> 3" in pv and "Ana gpo 1 (…0000)" in pv, pv
+    try:
+        m.plan(rules_raw, "ayer 10:00 am", cs, now); assert False
+    except wa.WAError:
+        pass
+    jid = m.add(job)
+    t0 = dt.datetime(2026, 12, 20, 12, 0).timestamp()
+    asyncio.run(m.tick(t0 - 60)); assert not stub.sent                                  # aún no es la hora
+    asyncio.run(m.tick(t0 + 30))
+    assert len(stub.sent) == 6 and [x[2] for x in stub.sent].count("adios!") == 3 and m.store.job(jid)["status"] == "sent", stub.sent
+    assert any("6 de 6" in n for n in m.notices)
+    asyncio.run(m.tick(t0 + 90)); assert len(stub.sent) == 6                            # no se repite
+    # vencido: la PC estaba apagada
+    j2 = m.add(m.plan([{"match": "Gus", "exact": True, "text": "x"}], "2026-12-20T13:00", cs, now))
+    asyncio.run(m.tick(dt.datetime(2026, 12, 20, 14, 0).timestamp()))
+    assert m.store.job(j2)["status"] == "missed" and len(stub.sent) == 6 and any("vencido" in n for n in m.notices)
+    # cancelado antes de la hora
+    j3 = m.add(m.plan([{"match": "Gus", "exact": True, "text": "x"}], "2026-12-20T15:00", cs, now))
+    assert "Cancelado" in m.cancel(j3)
+    asyncio.run(m.tick(dt.datetime(2026, 12, 20, 15, 1).timestamp())); assert len(stub.sent) == 6
+    # puente caído: nada se pierde ni se marca fallido; luego sale
+    stub.state = "off"
+    j4 = m.add(m.plan([{"match": "Gus", "exact": True, "text": "z"}], "2026-12-20T16:00", cs, now))
+    t4 = dt.datetime(2026, 12, 20, 16, 1).timestamp()
+    asyncio.run(m.tick(t4)); assert m.store.job(j4)["recipients"][0]["state"] == "queued" and len(stub.sent) == 6
+    stub.state = "open"; asyncio.run(m.tick(t4 + 5)); assert m.store.job(j4)["status"] == "sent" and stub.sent[-1][2] == "z"
+    # fallo de un envío: queda anotado y el resto sigue
+    stub.fail = "número no registrado"
+    j5 = m.add(m.plan([{"match": "gpo 7", "text": "q"}], "2026-12-20T17:00", cs, now))
+    asyncio.run(m.tick(dt.datetime(2026, 12, 20, 17, 1).timestamp()))
+    assert m.store.job(j5)["status"] == "partial" and "número no registrado" in m.jobs_text(), m.jobs_text()
+    stub.fail = None
+    # topes: por hora el envío se pausa y se retoma después
+    m.cfg["per_hour"] = 2
+    j6 = m.add(m.plan([{"match": "gpo", "text": "w"}], "2026-12-20T18:00", cs, now))
+    n_before = len(stub.sent)
+    real = wa.time.time; wa.time.time = lambda: dt.datetime(2026, 12, 20, 18, 1).timestamp()
+    try:
+        asyncio.run(m.tick(dt.datetime(2026, 12, 20, 18, 1).timestamp()))
+        assert len(stub.sent) - n_before == 2 and m.store.job(j6).get("paused") == "tope por hora" and m.store.job(j6)["status"] == "pending"
+    finally:
+        wa.time.time = real
+    # reinicio con un envío a medias: no se repite
+    m.store.job(j6)["recipients"][2]["state"] = "sending"; m.store.save()
+    m2 = wa.Manager(cfg, tmp / "d1", bridge=stub)
+    assert m2.store.job(j6)["recipients"][2]["state"] == "unknown" and "interrumpido" in m2.jobs_text()
+    # simulación
+    cfg2 = copy.deepcopy(cfg); cfg2["whatsapp"].update(dry_run=True, per_hour=60)
+    st2 = Stub(); m3 = wa.Manager(cfg2, tmp / "d2", bridge=st2); m3.sleep = nosleep
+    j7 = m3.add(m3.plan([{"match": "gpo", "text": "x"}], "", cs, dt.datetime.now()))
+    asyncio.run(m3.tick(time.time() + 5)) if False else asyncio.run(m3.tick(dt.datetime.now().timestamp() + 5))
+    assert not st2.sent and m3.store.job(j7)["status"] == "sent" and m3.store.job(j7)["recipients"][0]["error"] == "simulado"
+
+    # --- herramienta wa_plan: al modelo solo llegan cantidades; el usuario aprueba
+    b = Brain(cfg, lambda e: None, tmp / "d3")
+    b._wa = wa.Manager(cfg, tmp / "d3", bridge=Stub()); b._wa.sleep = nosleep
+    s = Session(cwd=tmp); s.policy = Policy(autonomous=True, level=1, folders=[tmp])
+    ts = {"_wa": True, "_title": "whatsapp"}
+    io = IO(confirm=True)
+    r = asyncio.run(b.use_tool("wa_plan", {"rules": rules_raw, "at": "mañana 12:00 pm"}, s, io, "x", [], ts))
+    assert r.startswith("PROGRAMADO j1") and "6 destinatarios" in r and "Ana" not in r and "5215550" not in r, r
+    shown = "\n".join(str(x) for x in io.out)
+    assert "Ana gpo 1" in shown and io.out[-1][0] == "confirm" and "6 envíos" in io.out[-1][1], shown
+    r = asyncio.run(b.use_tool("wa_plan", {"rules": rules_raw}, s, IO(confirm=False), "x", [], ts))
+    assert r.startswith("RECHAZADO") and len(b._wa.store.jobs()) == 1, r
+    r = asyncio.run(b.use_tool("wa_plan", {"rules": [{"match": "zzz", "text": "x"}]}, s, IO(), "x", [], ts))
+    assert r.startswith("SIN DESTINATARIOS"), r
+    r = asyncio.run(b.use_tool("wa_plan", {"rules": [{"match": "gpo", "image": "/etc/passwd"}]}, s, IO(), "x", [], ts))
+    assert r.startswith("ERROR") and "extensión" in r, r
+    sec = tmp / ".env"; sec.write_bytes(b"x")
+    r = asyncio.run(b.use_tool("wa_plan", {"rules": [{"match": "gpo", "image": str(sec)}]}, s, IO(), "x", [], ts))
+    assert r.startswith("RECHAZADO"), r
+    r = asyncio.run(b.use_tool("wa_contacts", {"filter": "gpo 7"}, s, IO(), "x", [], ts))
+    assert r.startswith("3 de ") and "Beto" not in r, r
+    assert asyncio.run(b.use_tool("wa_jobs", {}, s, IO(), "x", [], ts)).startswith("j1")
+    assert "Cancelado j1" in asyncio.run(b.use_tool("wa_cancel", {"id": "j1"}, s, IO(), "x", [], ts))
+    assert asyncio.run(b.use_tool("wa_jobs", {}, s, IO(), "x", [], {"_wa": False})).startswith("RECHAZADO")   # fuera de una tarea de WhatsApp
+    s0 = Session(cwd=tmp); s0.policy = Policy(autonomous=True, level=0, folders=[tmp])
+    assert asyncio.run(b.use_tool("wa_jobs", {}, s0, IO(), "x", [], ts)).startswith("RECHAZADO")
+    assert wa.WA_RX.search("mándales hola por watsapp") and wa.WA_RX.search("manda un whatsapp") and not wa.WA_RX.search("lista la carpeta")
+
+    # --- puente Node real en modo simulado: HTTP, token, imagen, audio y nota de voz
+    if shutil.which("node"):
+        d4 = tmp / "d4"; wd = d4 / "wa"; (wd / "bridge").mkdir(parents=True)
+        shutil.copy(wa.BRIDGE_SRC / "bridge.mjs", wd / "bridge" / "bridge.mjs")
+        (wd / "contacts.json").write_text(json.dumps(cs))
+        img = tmp / "i.png"
+        from PIL import Image as _I
+        _I.new("RGB", (8, 8), "red").save(img)
+        aud = tmp / "a.wav"
+        with wave.open(str(aud), "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000); w.writeframes(b"\0\0" * 4000)
+        cfg3 = copy.deepcopy(cfg); cfg3["whatsapp"].update(port=18791, per_hour=60)
+        m4 = wa.Manager(cfg3, d4, bridge=None); m4.sleep = nosleep
+        async def live():
+            await m4.bridge.start(fake=True)
+            try:
+                assert (await m4.bridge.status())["state"] == "open"
+                assert len(await m4.contacts()) == 10
+                bad = wa.Bridge(cfg3["whatsapp"], wd); bad.token = "mal"
+                try:
+                    await bad.status(); assert False
+                except wa.WAError:
+                    pass
+                m4.add(m4.plan([{"match": "gpo 7", "text": "con foto", "image": str(img)}, {"match": "gpo", "text": "voz", "audio": str(aud), "voice": True},
+                                {"match": "Gus", "exact": True, "audio": str(aud), "voice": False}], "", await m4.contacts(), dt.datetime.now()))
+                await m4.tick(time.time() + 5)
+            finally:
+                await m4.bridge.stop()
+        asyncio.run(live())
+        sent = [json.loads(l) for l in (wd / "fake_sent.jsonl").read_text().splitlines()]
+        kinds = sorted((x["kind"], x.get("ptt"), bool(x.get("caption"))) for x in sent)
+        assert len(sent) == 10 and kinds.count(("text", None, False)) == 3, kinds
+        assert kinds.count(("image", None, True)) == 3 and kinds.count(("audio", True, False)) == 3 and kinds.count(("audio", False, False)) == 1, kinds
+        assert all(x["path"].endswith(".ogg") for x in sent if x["kind"] == "audio" and x.get("ptt")), "la nota de voz debe ir en OGG/Opus"
+        assert [x["mimetype"] for x in sent if x["kind"] == "audio" and not x.get("ptt")] == ["audio/wav"]
+
+
+v0242()
+print("0.2.42 OK")

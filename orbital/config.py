@@ -68,6 +68,17 @@ DEFAULTS: dict = {
         "headless": "auto",           # auto = con ventana si hay pantalla; true = nunca ventana
         "display": ":0",              # pantalla a probar cuando el servicio de usuario no hereda DISPLAY
     },
+    "whatsapp": {
+        "enabled": False,             # true activa el planificador de WhatsApp (vía no oficial: riesgo de bloqueo de la cuenta)
+        "port": 8791,                 # puerto local del puente Node (solo 127.0.0.1)
+        "node": "node",
+        "min_delay": 8, "max_delay": 25,   # pausa aleatoria entre envíos, en segundos
+        "per_hour": 60, "per_day": 150,
+        "grace_minutes": 15,          # un envío vencido más que esto (PC apagada) no sale tarde: queda como perdido
+        "max_recipients": 200,
+        "max_media_mb": 16,
+        "dry_run": False,             # true: planifica y marca como enviado sin mandar nada
+    },
     "agent": {
         "max_steps": 15,
         "command_timeout": 60,

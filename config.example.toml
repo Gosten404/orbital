@@ -44,6 +44,17 @@ reduced_model = "qwen3.5:2b"   # último recurso
 reduced_num_ctx = 2048
 swap_growth_mb = 400           # si el swap crece esto mientras genera, corta y pausa
 
+# WhatsApp (vía no oficial, Baileys): riesgo real de bloqueo de la cuenta. Activar solo con enabled = true y reiniciar orbitald.
+[whatsapp]
+enabled = false
+min_delay = 8          # pausa aleatoria entre envíos (s)
+max_delay = 25
+per_hour = 60
+per_day = 150
+grace_minutes = 15     # envío vencido más que esto: no sale tarde, queda como perdido
+max_recipients = 200
+dry_run = false        # true: planifica y marca como enviado sin mandar nada (para probar)
+
 [security]
 secret_paths = ["~/.ssh", "~/.gnupg", "~/.password-store", "~/.config/orbital/secrets"]
 secret_globs = [".env", "*.pem", "*.key", "id_rsa*", "*.kdbx"]
