@@ -2662,6 +2662,7 @@ def v0242():
     stub.fail = None
     # topes: por hora el envío se pausa y se retoma después
     m.cfg["per_hour"] = 2
+    m.store.data["sent"] = []   # el tope cuenta envíos con la hora real: sin esto el resultado dependía del día en que corre la suite
     j6 = m.add(m.plan([{"match": "gpo", "text": "w"}], "2026-12-20T18:00", cs, now))
     n_before = len(stub.sent)
     real = wa.time.time; wa.time.time = lambda: dt.datetime(2026, 12, 20, 18, 1).timestamp()
